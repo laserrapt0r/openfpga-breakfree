@@ -1,0 +1,31 @@
+# Build-Ausgaben
+/build*/
+/dist/
+*.elf
+*.o
+*.log
+
+# Spieldateien und Mitschnitte daraus nie einchecken (urheberrechtlich geschützt)
+/spiel/
+*.[eE][xX][eE]
+*.[mM][lL][bB]
+*.[sS][cC][rR]
+*.[fF][rR][mM]
+*.[sS][aA][vV]
+*.zip
+*.ppm
+*.wav
+*.raw
+
+# Betriebssystem und Editoren
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
+.vscode/
+.idea/
+.claude/
+
+# Python-Zwischendateien
+__pycache__/
