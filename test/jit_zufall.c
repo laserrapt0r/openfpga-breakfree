@@ -8,7 +8,7 @@
 #define SAAT 1
 #endif
 u32 irr, imr; int irq_deliverable(void){ return 0; } u32 io_in(u32 p,int w_){ (void)p;(void)w_; return 0; } void io_out(u32 p,u32 v,int w_){ (void)p;(void)v;(void)w_; }
-void native_call(int n){ (void)n; } void plat_log(const char *f, ...){ (void)f; }
+static u32 ni; void native_call(int n){ ni += (u32)n; rAX += 7; rDX ^= (u16)n; } void plat_log(const char *f, ...){ (void)f; }
 static int boese; void plat_fatal(const char *f, ...){ (void)f; boese = 1; }
 static u32 z = SAAT * 2654435761u + 1; static u32 zu(void){ z ^= z << 13; z ^= z >> 17; z ^= z << 5; return z; }
 #define SEG 0x2000u
@@ -23,7 +23,7 @@ static int spbp(const In *d){ int op=d->op; if((op&~8)==0x44||(op&~8)==0x45||op=
 #ifdef DIVISION       /* division(): Endzustand gegen schriftliches Teilen in C, ein Bit je Durchlauf */
 static u32 zahl_(void){ u32 a = zu(); switch (zu() & 7) { case 0: return 0; case 1: return a & 0xff; case 2: return a & 0xffff; case 3: return a >> (zu() & 31); case 4: return 0x80000000u + (a & 3) - 1; case 5: return 0u - (a & 7); default: return a; } }
 int main(void){
-    leeren(); u32 f = 0, raus = 0;
+    kette_an = 0; leeren(); u32 f = 0, raus = 0;
     for (int i = 0; i < 4; i++) set_seg(i, SEG);
     u32 *c = division(SEG, 0x100); code_gueltig();
     for (u32 n = 1; ; n++) {
@@ -42,7 +42,7 @@ int main(void){
 #define BER 0x30000u
 static u8 v0[BER] __attribute__((aligned(4))), v1[BER] __attribute__((aligned(4)));
 int main(void){
-    leeren(); u8 *b = ram + 0x20000, *m = b; u32 f = 0, n = 0, fl = 0, lief = 0;      /* CS=DS=SS=2000h, ES=3000h..: Ziel meist, aber nicht immer ausserhalb des Rahmens */
+    kette_an = 0; leeren(); u8 *b = ram + 0x20000, *m = b; u32 f = 0, n = 0, fl = 0, lief = 0;      /* CS=DS=SS=2000h, ES=3000h..: Ziel meist, aber nicht immer ausserhalb des Rahmens */
     for (u32 i = 0; i < 0x110000; i += 4) *(u32 *)(void *)(ram + i) = zu();
     for (;;) {
         if (cp > code + CODE_WORDS - 16384) leeren();
@@ -83,9 +83,63 @@ int main(void){
         if (n % 250 == 0) { printf("FLOTT Saat %d: %u Schleifen, %u mit flott() (%u auch als Zeiger), %u am Stueck gelaufen, %u falsch\n", SAAT, (unsigned)n, (unsigned)fl, (unsigned)jit_zeiger, (unsigned)lief, (unsigned)f); fflush(stdout); }
     }
 }
+#elif defined RUFE    /* mit -DJIT_SOFORT: ganze Programme aus verschachtelten Rufen, uebersetzt gegen Interpreter, Vergleich am Ende */
+int vmode;
+#define TEILE 10
+static u32 sp_ziel[TEILE], sp_fern[TEILE];
+static u32 fuell(u8 *m, u32 p){           /* ein harmloser Befehl oder eine Gruppe */
+    u32 e = zu(); static const u8 re[5] = {0, 1, 2, 3, 7};
+    switch (e & 15) {
+    case 0: case 1: case 2: m[p++] = (u8[]){0x01,0x29,0x31,0x11,0x19,0x09,0x21,0x03}[e >> 4 & 7]; m[p++] = (u8)(0xC0 | re[(e >> 8) % 5] << 3 | re[(e >> 16) % 5]); break;
+    case 3: m[p++] = (u8)(0xB8 | re[(e >> 8) % 5]); m[p++] = (u8)(e >> 16); m[p++] = (u8)(e >> 24); break;
+    case 4: m[p++] = (u8)(0x50 | re[(e >> 8) % 5]); p = fuell(m, p); m[p++] = (u8)(0x58 | re[(e >> 16) % 5]); break;
+    case 5: m[p++] = 0x9C; p = fuell(m, p); m[p++] = 0x9D; break;                                            /* PUSHF .. POPF */
+    case 6: m[p++] = 0x68; m[p++] = (u8)(e >> 8); m[p++] = (u8)((e >> 16 & 0x88) | 2); m[p++] = 0x9D; m[p++] = 0x13; m[p++] = 0xC2; break;      /* beliebige Flags, dann ADC */
+    case 7: case 8: { u32 g = e >> 8 & 3; m[p++] = 0xBE; m[p++] = (u8)(e >> 12); m[p++] = 0x40; m[p++] = 0xBF; m[p++] = (u8)(e >> 20); m[p++] = (u8)(0x40 | (e >> 28 & 1) << 3); m[p++] = 0xB9; m[p++] = (u8)(zu() & 31); m[p++] = 0;
+        if (e >> 11 & 1) m[p++] = 0x2E; m[p++] = 0xF3; if (e >> 10 & 1) m[p++] = 0x36; m[p++] = (u8[]){0xA4,0xA5,0xAA,0xAB}[g]; break; }
+    case 9: m[p++] = 0x74 | (e >> 8 & 3); { u32 q = p++; p = fuell(m, p); m[q] = (u8)(p - q - 1); } break;
+    case 10: m[p++] = 0xC4; m[p++] = 0x1E; m[p++] = 0x00; m[p++] = 0x50; m[p++] = 0x26; m[p++] = 0x8B; m[p++] = 0x47; m[p++] = 6; break;      /* LES BX,[5000] / MOV AX,ES:[BX+6] */
+    case 11: m[p++] = 0xCD; m[p++] = (u8)(0x60 + (e >> 8 & 1)); break;                                      /* INT, eingebaut */
+    default: m[p++] = (u8)(0x40 | re[(e >> 8) % 5] | (e >> 16 & 1) << 3); }
+    return p;
+}
+int main(void){
+    u8 *m = ram + SEG * 16; u32 n = 0, f = 0; leeren(); static u8 v0[FENSTER] __attribute__((aligned(4)));
+    for (u32 i = 0; i < 0x110000; i += 4) *(u32 *)(void *)(ram + i) = 0;
+    for (int k = 0x60; k < 0x62; k++) { u32 o = 0x100 + (u32)k * 8; wr16((u32)k * 4, o); wr16((u32)k * 4 + 2, 0xF000); u8 *t = ram + 0xF0000 + o; t[0] = 0x0F; t[1] = 0xFF; t[2] = (u8)k; t[3] = 0xCF; }
+    for (;;) {
+        leeren(); vmode = 0; u32 p = 0x100, a_[TEILE + 1];
+        for (int t = TEILE - 1; t >= 0; t--) {     /* hinten liegende Teile zuerst, gerufen wird nur nach oben */
+            a_[t] = sp_ziel[t] = p; sp_fern[t] = t && zu() & 1; u32 anz = 1 + zu() % 6;
+            if (!t) { m[p++] = 0xBD; m[p++] = 40; m[p++] = 0; a_[0] = p; }
+            for (u32 i = 0; i < anz; i++) {
+                p = fuell(m, p); if (t == TEILE - 1 || (zu() & 1)) continue;
+                int z = t + 1 + (int)(zu() % (u32)(TEILE - 1 - t)); if (z > t + 3) z = t + 3 < TEILE ? t + 3 : TEILE - 1; u32 zi = sp_ziel[z], art = zu() & 3;
+                if (sp_fern[z]) {
+                    if (art) { m[p++] = 0x9A; wr16(SEG * 16 + p, zi); p += 2; wr16(SEG * 16 + p, SEG); p += 2; }
+                    else { u32 q = 0x5100 + (u32)z * 4; wr16(SEG * 16 + q, zi); wr16(SEG * 16 + q + 2, SEG); m[p++] = 0xFF; m[p++] = 0x1E; wr16(SEG * 16 + p, q); p += 2; } }
+                else if (art == 0) { m[p++] = 0xBE; wr16(SEG * 16 + p, zi); p += 2; m[p++] = 0xFF; m[p++] = 0xD6; }
+                else if (art == 1) { m[p++] = 0x68; u32 q = p; p += 2; m[p++] = 0x68; wr16(SEG * 16 + p, zi); p += 2; m[p++] = 0xC3; wr16(SEG * 16 + q, p); }      /* Rueckkehr- und Zieladresse von Hand gelegt */
+                else { m[p++] = 0xE8; wr16(SEG * 16 + p, zi - p - 2); p += 2; } }
+            if (!t) { m[p++] = 0x4D; m[p++] = 0x74; m[p++] = 3; m[p++] = 0xE9; wr16(SEG * 16 + p, a_[0] - p - 2); p += 2; m[p++] = 0xF4; }
+            else m[p++] = sp_fern[t] ? 0xCB : 0xC3;
+        }
+        if (p > 0x3F00) continue;
+        wr16(SEG * 16 + 0x5000, 0x4200); wr16(SEG * 16 + 0x5002, SEG);
+        for (u32 i = 0x4000; i < 0x4B00; i += 4) *(u32 *)(void *)(m + i) = zu();
+        for (int i = 0; i < 8; i++) cpu.r.w[i] = (u16)zu(); rSP = (u16)(0x9000 + (zu() & 0xFFE)); for (int i = 0; i < 4; i++) set_seg(i, SEG);
+        set_flags(2 | (zu() & 0x8D5)); cpu.df = cpu.iff = cpu.tf = cpu.halted = 0; cpu.ip = sp_ziel[0];
+        kopiere(v0, m, FENSTER); Cpu vor = cpu; ni = 0; u32 g; for (g = 0; g < 4000 && !cpu.halted; g++) jit_run(1200);
+        Cpu j = cpu; u32 nj = ni; kopiere(jr_, m, FENSTER); kopiere(m, v0, FENSTER); vor.halted = 0; cpu = vor; ni = 0; for (g = 0; g < 4000 && !cpu.halted; g++) cpu_run(1200);
+        n++; if (!cpu.halted) continue;
+        if (memcmp(&cpu.r, &j.r, 16) || nj != ni || !j.halted || memcmp(cpu.s, j.s, 8) || memcmp(cpu.sb, j.sb, 16) || cpu.ip != j.ip || memcmp(jr_, m, FENSTER)) { if (f++ < 10) { printf("FALSCH Programm %u halt %u ip %04x/%04x int %u/%u", (unsigned)n, (unsigned)j.halted, (unsigned)j.ip, (unsigned)cpu.ip, (unsigned)nj, (unsigned)ni);
+            for (int i = 0; i < 8; i++) if (j.r.w[i] != cpu.r.w[i]) printf(" r%d %04x/%04x", i, j.r.w[i], cpu.r.w[i]); for (u32 a = 0; a < FENSTER; a++) if (jr_[a] != m[a]) { printf(" mem %05x %02x/%02x", (unsigned)a, jr_[a], m[a]); break; } printf("\n"); fflush(stdout); } }
+        if (n % 100 == 0) { printf("RUFE Saat %d: %u Programme, %u falsch\n", SAAT, (unsigned)n, (unsigned)f); fflush(stdout); }
+    }
+}
 #else
 int main(void){
-    leeren(); u8 *m = ram + SEG * 16; u32 n = 0, f = 0, teil = 0;
+    kette_an = 0; leeren(); u8 *m = ram + SEG * 16; u32 n = 0, f = 0, teil = 0;
     for (u32 i = 0; i < 0x110000; i += 4) *(u32 *)(void *)(ram + i) = zu();
     for (;;) {
         if (cp > code + CODE_WORDS - 16384) leeren();

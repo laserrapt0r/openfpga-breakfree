@@ -55,23 +55,41 @@ nächsten Takt zurück; deshalb können kleine Einsparungen viel ausmachen. In `
 - `flott()` übersetzt kurze `LOOP`-Schleifen (Bildspalten) ein zweites Mal: Register um 16 Bit geschoben oder, wenn die
   Eintrittsprüfung es erlaubt, als fertige Zeiger. Dahinter steht immer die normale Fassung.
 - Blöcke laufen über bedingte Vorwärtssprünge hinweg; `verschmilzt()` macht aus `CMP` + `Jcc` einen einzigen Vergleich.
+- `weiter()` hängt Blöcke zu Ketten von bis zu 8 aneinander; Seitenausstiege und Einstiegsprüfungen stehen am Kettenende.
+  Reicht ein Zweig nicht so weit, wird ohne Kette neu übersetzt (`jit_weit`).
+- `ruf()` legt je Ruf die Rückkehrstelle in `cpu.rk` ab und springt über `x1`; nur so sagt die CPU Rücksprünge voraus.
+  An der Rückkehrstelle wird CS:IP geprüft, sonst geht es über `tbl[]`. Andere Sprünge dürfen nicht über `x1` oder `x5`.
+- `INT` mit eingebauter Behandlung läuft in `jit_run()` in einem Schritt; `POPF` und `REP MOVS/STOS` sind übersetzt.
 - `PUSHF`, `CLI`, `STI` und die Zeitgeberports 40h–43h sind übersetzt; vorher kostete jeder den Weg in den Interpreter.
 - `LEFT` ist nur ein Zeitbudget: Sprünge im Block zählen übersprungene Befehle mit. Prüfbauten zählen genau (`JIT_GENAU`).
+- `ordnen()` stellt die fertigen RISC-V-Befehle einer Kette um, damit weniger auf Lade- und Malwerte gewartet wird.
+  Sprungziele, die Datenwörter hinter `jal t0` und die Einstiege aus `kopfteil()` (`ord_fest[]`) bleiben an ihrem Platz.
 - Übersetzter Code läuft nur mit DF=0; nach STD arbeitet der Interpreter.
 
-`pocket/main.c` kopiert das Bild, sobald das Spiel 1,5 ms nichts mehr hineingeschrieben hat (`bild_n`).
+Während des Vergleichs mit `-DJIT_PRUEF` steht die Spieluhr, und `hw_stand()` setzt den Zeitgeber zwischen beiden
+Durchgängen zurück. Ohne das las der Interpreter an Port 40h einen späteren Zählerstand als der übersetzte Code; das sah
+wie ein falsches AX aus (bis 0.1.6 zwei Meldungen je Lauf, kein Fehler im Spiel).
+
+`pocket/main.c` kopiert das Bild, sobald das Spiel 1,5 ms nichts mehr hineingeschrieben hat (`bild_n`),
+spätestens 16,6 ms nach dem ersten Schreiben.
 
 Zufallstest-Varianten: `-DSCHLEIFEN` (Blöcke mit Sprüngen), `-DPAARE` (Befehlspaare mit Sonderbehandlung),
 `-DESBX` (Far-Zeiger ES:[BX+n]), `-DVERGLEICH` (`CMP` + `Jcc`, nicht mit `-DSCHLEIFEN`), `-DNACHLADEN`
-(Speicherwert gleich noch einmal), `-DFLOTT` (Schleifen für `flott()`, ganzer Speicher), `-DDIVISION` (nur die Divisionsschleife; der Blockvergleich lässt sie aus, weil sie anders zählt).
+(Speicherwert gleich noch einmal), `-DFLOTT` (Schleifen für `flott()`, ganzer Speicher), `-DRUFE -DJIT_SOFORT` (ganze Programme aus verschachtelten
+Rufen, auch mit gefälschten Rückkehradressen), `-DDIVISION` (nur die Divisionsschleife; der Blockvergleich lässt sie aus, weil sie anders zählt).
 
 Das Spiel zählt etwa 0,1–0,2 s nach dem Start eine Uhrperiode (55 ms) lang eine kleine Schleife und wählt danach die
 Größe des Sichtfensters (ab 40.000 Durchläufen voll). Diese Schleife muss dann schon übersetzt sein: Darum hat Code, der
-wirklich lief, in `arbeit[1]` Vorrang, und vor dem ersten Grafikbild gilt keine Zeitgrenze für ihn. Nach Änderungen am
+wirklich lief, in `arbeit[1]` Vorrang, und vor dem ersten Grafikbild gilt keine Zeitgrenze für ihn. Bloße Vermutungen
+kommen bis dahin nur alle `VERMUTEN` µs dran; mit 1 ms Abstand nahmen sie der Messung die halbe Rechenzeit. Nach Änderungen am
 Übersetzungsablauf Bilder vom Levelbeginn bei `MHZ=45` bis `MHZ=150` ansehen: Das Fenster muss überall voll sein.
 Tempovergleiche gelten nur bei gleichem Fenster; `GROSS` in `tools/leveltest.py` erreicht das nicht zuverlässig, weil
 Tastendrücke verloren gehen. Der Bildabstand rastet am
 Uhrtakt ein; Varianten vergleicht man deshalb mit gebremster CPU (`MHZ=32`), Reserve mit `MHZ=51`.
+
+Ohne messbaren Gewinn probiert und verworfen: Schrittwahl ohne Sprünge in `flott()` (langsamer), Zeitbudget nur am
+Kettenanfang, längere Zeitscheiben (6000 statt 3000 Befehle). Für pixelgleiche Vergleiche zweier Fassungen die Spieluhr
+aus der Befehlszahl ableiten; sonst zeigt jede Fassung andere Bilder.
 
 ## Alle Level
 
@@ -94,9 +112,15 @@ Paket geraten würde. Mit `SPIEL=<Spielordner>` wird zusätzlich nach Abschnitte
 
 - Nur Version 1.0/1.0a. Die Shareware 1.2 braucht einen 286-Protected-Mode-Erweiterer (`RTM.EXE`).
 - Kein selbstverändernder Code (kam im Spiel auf dem gemessenen Testweg nicht vor).
-- Tempo nur im Simulator gemessen: `qsim` zählt Befehle; 100 MHz entsprechen dort bei rund 1,66 Takten je Befehl etwa
-  `MHZ=60`.
+- Tempo nur im Simulator gemessen: `qsim` zählt Befehle; 95 MHz entsprechen dort bei rund 1,6 bis 1,7 Takten je
+  Befehl etwa `MHZ=57`. `--profile` schaltet ein Takt- und Cache-Modell ein. Varianten nur bei gleichem `MHZ` vergleichen.
 
 ## Regel für Beiträge
 
 Keine Spieldaten, keine Bildschirmfotos mit Spielgrafik und keinen aus dem Spiel zurückübersetzten Code einchecken.
+
+## Slots in data.json
+
+openfpgaOS behandelt die Ids 8 und 9 als Sicherungen und schreibt deren Größe je nach FPGA-Abbild an einen festen Platz:
+Slot 10 muss der zehnte Eintrag sein (Platz 9), und die Einträge davor brauchen eine vorhandene Datei. Sonst legt der
+Pocket die Sicherungsdatei nicht an; im Gerät scheint sie trotzdem zu bestehen, bis der Strom weg ist. `qsim` bildet das nicht nach.

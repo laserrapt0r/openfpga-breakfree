@@ -12,7 +12,7 @@ Der Core führt das **unveränderte Originalprogramm** von der SD-Karte auf eine
 dieses Projekt geschrieben wurde. **Weder dieses Repository noch die Veröffentlichungen enthalten Spieldaten** – man
 braucht eine eigene Kopie des Spiels.
 
-> **Stand:** Läuft auf einem echten Pocket (dort zuletzt Version 0.1.5 getestet). Alle 72 Level wurden außerdem im Simulator kurz angespielt;
+> **Stand:** Läuft auf einem echten Pocket (dort zuletzt Version 0.2.0 getestet). Alle 72 Level wurden außerdem im Simulator kurz angespielt;
 > das aufwendigste (Terbium) läuft dort etwas unter vollem Tempo.
 
 ## Installation
@@ -52,12 +52,14 @@ nicht.
 | Select | Bildschirmtastatur |
 
 Die Bildschirmtastatur öffnet sich von selbst, wenn das Spiel Text erwartet (Levelname beim Warp, Name für die
-Bestenliste): A tippt, B löscht, Start bestätigt. Die Bestenliste liegt im Ordner `Saves` des Pocket.
+Bestenliste): A tippt, B löscht, Start bestätigt. Die Bestenliste liegt im Ordner `Saves` des Pocket;
+er schreibt sie beim Beenden des Cores oder beim Ausschalten. Laufende Spiele kann das Spiel selbst nicht speichern:
+Levelnamen merken und *Warp to Level* benutzen.
 
 ## Funktionsweise
 
 Der Core ist ein Programm für [openfpgaOS](https://github.com/openfpgaOS), das auf dem FPGA des Pocket eine
-RISC-V-CPU mit 100 MHz, Bild und Ton bereitstellt. Darauf bildet dieses Projekt nach, was das Spiel von einem PC
+RISC-V-CPU mit 95 MHz, Bild und Ton bereitstellt. Darauf bildet dieses Projekt nach, was das Spiel von einem PC
 braucht:
 
 - 80186-CPU: ein Interpreter und ein Übersetzer, der x86-Code blockweise in RISC-V-Code umwandelt
@@ -74,7 +76,7 @@ Nötig sind Docker, Git, eine Shell und Python 3. Im Hauptverzeichnis des Reposi
 ```sh
 tools/setup.sh                      # einmalig: holt das openfpgaOS-SDK, baut das Compiler-Image
 tools/pocket.sh                     # build/breakfree.elf
-python3 -I tools/paket.py           # dist/breakfree-pocket-v0.1.6.zip
+python3 -I tools/paket.py           # dist/breakfree-pocket-v0.2.0.zip
 tools/deploy.sh <SD-Karte> <Spielordner>   # kopiert Paket und eigene Spieldateien auf die Karte
 ```
 

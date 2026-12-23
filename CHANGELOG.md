@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 – 2026-12-23
+
+- High scores are now written to the SD card. Until now they were lost when the Pocket was switched off, because the save
+  slot was at the wrong position in `data.json`
+- Faster in the demanding levels: translated blocks that run one after the other also lie one after the other, calls
+  and returns are paired so that the CPU predicts them, instructions are reordered so that the CPU waits less often, and
+  mouse and keyboard queries, flag restores and block copies take a shorter way. Terbium still runs slightly below full
+  speed in the simulator
+- A picture is no longer copied to the screen while the game is still drawing it, unless drawing takes very long
+- Uses openfpgaOS SDK 1.0.0. Its FPGA image meets all timing checks at 95 MHz; the one used before ran at 100 MHz and
+  was overclocked according to its maker
+
 ## 0.1.6 – 2026-12-23
 
 - The translator recognises the 32-bit division of the game's compiler library by a checksum; the source code and the

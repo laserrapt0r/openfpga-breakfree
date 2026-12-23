@@ -195,7 +195,8 @@ void bios_setmode(int m){
 
 void hw_poll(void){
     u32 now = plat_us(), du = now - last_us; last_us = now;
-    pit_frac += (u64)du * 1251142u; u32 t = (u32)(pit_frac >> 20); pit_frac &= 0xfffff;
+    u32 t; if (du < 3400) { u32 f = (u32)pit_frac + du * 1251142u; t = f >> 20; pit_frac = f & 0xfffff; }      /* passt in 32 Bit */
+    else { pit_frac += (u64)du * 1251142u; t = (u32)(pit_frac >> 20); pit_frac &= 0xfffff; }
     for (int i = 0; i < 3; i += 2) {
         Pit *p = &pit[i]; u32 rl = reload_of(p);
         if (t < p->cnt) p->cnt -= t;
@@ -205,6 +206,14 @@ void hw_poll(void){
     if (kq_h != kq_t && !((irr | isr) & 2) && now - kb_us > 2000) { kb_data = kq[kq_t++ & 63]; kb_us = now; raise_irq(1); }
     if (sbp.on && now - sbp.t0 >= sbp.dur) { sbp.on = 0; raise_irq(7); if (sbp.autoi) sb_start(sbp.len, 1); }
 }
+
+#ifdef JIT_PRUEF      /* der Vergleich fuehrt jeden Block zweimal aus: Zeitgeber, Tastatur und Unterbrechungen dazwischen zuruecksetzen */
+void hw_stand(int zurueck){
+    static struct { Pit pit[3]; u32 backlog, last_us, irr, isr, kb_us; u64 frac; int kq_t; u8 kb; } m;
+    if (!zurueck) { memcpy(m.pit, pit, sizeof pit); m.backlog = backlog; m.last_us = last_us; m.irr = irr; m.isr = isr; m.kb_us = kb_us; m.frac = pit_frac; m.kq_t = (int)kq_t; m.kb = (u8)kb_data; }
+    else { memcpy(pit, m.pit, sizeof pit); backlog = m.backlog; last_us = m.last_us; irr = m.irr; isr = m.isr; kb_us = m.kb_us; pit_frac = m.frac; kq_t = m.kq_t; kb_data = m.kb; }
+}
+#endif
 
 void pc_step(s32 n){
     hw_poll();
@@ -226,6 +235,7 @@ void hw_audio(s16 *out, int n, int rate){
     int spk = (port61 & 3) == 3 && reload_of(&pit[2]) > 60;
     u32 spstep = spk ? (u32)(((u64)1193182 << 16) / reload_of(&pit[2]) * 65536 / rate) : 0;
     if (sb_new) { sb_new = 0; frac = 0; }
+    if (!spk && sb_pos >= sb_len && last >= -1 && last <= 1) { last = 0; memset(out, 0, (size_t)n * 2); return; }     /* Stille */
     for (int i = 0; i < n; i++) {
         s32 v = 0;
         if (sb_pos < sb_len) { v = ((s32)sb_buf[sb_pos] - 128) * 160; frac += step; sb_pos += frac >> 16; frac &= 0xffff; if (!sb_spk) v = 0; }

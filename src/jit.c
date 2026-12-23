@@ -33,7 +33,7 @@
 static u32 code[CODE_WORDS] __attribute__((aligned(64)));
 static u32 *cp;
 static u32 tbl[0x110000];                    /* lineare Adresse -> Code; 0 = unbekannt */
-static u32 *st_patch, *st_nopatch, *st_plain, *st_enter;
+static u32 *st_patch, *st_patch_ruf, *st_nopatch, *st_plain, *st_enter, *st_rueck, *st_rep;
 u32 jit_flott, jit_zeiger, jit_patch, jit_bloecke, jit_einzeln, jit_leer, jit_fence, jit_kalt;
 static u32 unverkettet;                      /* Verkettungen seit der letzten Cacheleerung */
 static void code_gueltig(void){ jit_fence++; __asm__ volatile("fence\n.word 0x0000100f"); }   /* fence.i */
@@ -98,7 +98,8 @@ static u32 benc(int c,int a,int b,s32 o){ u32 u=(u32)o; return (u>>12&1)<<31|(u>
 static u32 jenc(int d,s32 o){ u32 u=(u32)o; return (u>>20&1)<<31|(u>>1&0x3ff)<<21|(u>>11&1)<<20|(u>>12&0xff)<<12|d<<7|0x6f; }
 static void jal(int d, u32 *t){ w(jenc(d, (s32)((u8 *)t - (u8 *)cp))); }
 static u32 *bra(int c,int a,int b){ u32 *p = cp; w(benc(c, a, b, 0)); return p; }
-static void fix(u32 *p){ u32 o = (u32)((u8 *)cp - (u8 *)p); u32 i = *p; *p = benc(i >> 12 & 7, i >> 15 & 31, i >> 20 & 31, (s32)o); }
+static int weit;                              /* ein Zweig reichte nicht bis zu seinem Ziel */
+static void fix(u32 *p){ u32 o = (u32)((u8 *)cp - (u8 *)p); u32 i = *p; if (o >= 4096) weit = 1; *p = benc(i >> 12 & 7, i >> 15 & 31, i >> 20 & 31, (s32)o); }
 
 /* --- Dekodierer --- */
 enum { FC = 1, FZ = 2, FO = 4, FA = 8, FALL = 15, FZN = 16 };   /* FZN: von FZ wird nur "gleich 0" gebraucht */
@@ -114,7 +115,10 @@ static void dec(In *d, u32 csb, u32 ip){
     int op, mr = 0, im = 0;
     for (;; p++) { if (*p == 0x26) d->seg = ES; else if (*p == 0x2E) d->seg = CS; else if (*p == 0x36) d->seg = SS; else if (*p == 0x3E) d->seg = DS; else break; }
     op = d->op = *p++;
-    if (op < 0x40 && (op & 7) < 6) {
+    if (op == 0xF3) {                        /* REP: nur Kopieren und Fuellen */
+        for (;; p++) { if (*p == 0x26) d->seg = ES; else if (*p == 0x2E) d->seg = CS; else if (*p == 0x36) d->seg = SS; else if (*p == 0x3E) d->seg = DS; else break; }
+        if (*p == 0xA4 || *p == 0xA5 || *p == 0xAA || *p == 0xAB) d->imm = *p++; else d->bad = 1;
+    } else if (op < 0x40 && (op & 7) < 6) {
         int o = op >> 3; if ((op & 7) < 4) mr = 1; else im = (op & 1) ? 2 : 1;
         d->fdef = FALL; if (o == 2 || o == 3) d->fuse = FC;
     } else if (op < 0x40) { if (op == 0x0F || (op & 7) == 7) { if (op != 0x07 && op != 0x17 && op != 0x1F) d->bad = 1; } }
@@ -127,7 +131,7 @@ static void dec(In *d, u32 csb, u32 ip){
     else if (op == 0x84 || op == 0x85) { mr = 1; d->fdef = FALL; }
     else if (op >= 0x86 && op <= 0x8F) mr = 1;
     else if (op >= 0x90 && op < 0x9A) ;
-    else if (op == 0x9C) d->fuse = FALL; else if (op == 0xFA || op == 0xFB) ;
+    else if (op == 0x9C) d->fuse = FALL; else if (op == 0x9D) d->fdef = FALL; else if (op == 0xFA || op == 0xFB) ;
     else if (op == 0xE4 || op == 0xE6) { im = 1; if (op == 0xE4 ? *p < 0x40 || *p > 0x42 : *p != 0x43) d->bad = 1; }      /* nur der Zeitgeber */
     else if (op == 0x9A || op == 0xEA) { im = 4; d->end = 1; }
     else if (op >= 0xA0 && op < 0xA4) im = 2;
@@ -192,11 +196,14 @@ static u32 live_at(u32 csb, u32 ip, int tief){
 }
 
 /* --- Ausstiege --- */
+#ifndef VERMUTEN
+#define VERMUTEN 20000                        /* ebenso, wenn nur Vermutungen anstehen: Sonst fehlt der Tempomessung des Spiels beim Start die halbe Rechenzeit und das Sichtfenster wird kleiner */
+#endif
 #ifndef WARTEN
 #define WARTEN 1000                          /* us zwischen zwei Sammel-Uebersetzungen vor dem ersten Grafikbild */
 #endif
 #define ZIELE 4096                           /* Zweierpotenz */
-static struct { u32 *p; u32 ziel; } offen[ZIELE]; static u32 noffen;       /* Ausstiege, die noch niemand verkettet hat */
+static struct { u32 p, ziel; } offen[ZIELE]; static u32 noffen;       /* Ausstiege, die noch niemand verkettet hat */
 /* cs<<16|ip: noch zu uebersetzen. [1] = lief wirklich schon und hat Vorrang; [0] = nur ein bekanntes Sprungziel. Ohne den
  * Vorrang steht eine gerade laufende Schleife hinter Hunderten von Vermutungen an - und das Spiel misst mit so einer
  * Schleife gleich beim Start 55 ms lang das Rechentempo und waehlt danach die Groesse des Sichtfensters. */
@@ -204,11 +211,18 @@ static u32 arbeit[2][ZIELE], ar_h[2], ar_t[2]; static int dran;
 static u8 kalt[0x110000];                    /* 0 unbekannt, sonst Blocklaenge; Bit 7: steht in arbeit[1] */
 static u32 ziel_cs;                          /* CS nach dem Block */
 static void ausstieg(u32 ip, u32 rest, int verkettbar){
-    if (verkettbar && noffen < ZIELE) { offen[noffen].p = cp; offen[noffen++].ziel = ziel_cs << 16 | ip; }
+    if (verkettbar && noffen < ZIELE) { offen[noffen].p = (u32)(uintptr_t)cp; offen[noffen++].ziel = ziel_cs << 16 | ip; }
     jal(t0, verkettbar ? st_patch : st_nopatch); w(ip | rest << 16); }
-static struct { u32 *p; u32 ip, rest; int art; } bail[2 * MAXI + 16]; static int nbail;   /* art 1: verkettbarer Seitenausstieg, 2: Schleifenkopf, 3: Sprung im Block */
+static struct { u32 *p, *wo; u32 ip, rest; int art; } bail[4 * MAXI + 16]; static int nbail;   /* art 1: verkettbarer Seitenausstieg, 2: Schleifenkopf, 3: Sprung im Block */
+/* Der Prozessor sagt Ruecksprunge nur voraus, wenn Ruf und Ruecksprung als Paar ueber x1 laufen. Jeder Ruf legt deshalb zu
+ * seinem SP die Codestelle ab, an der es danach weitergeht; der Ruecksprung holt sie sich und springt per x1 dorthin. Dort wird
+ * CS:IP (a2) geprueft: Stimmt es nicht (Unterbrechung, fremder Stapel, veralteter Eintrag), geht es ueber tbl[]. */
+#define RK_WEG 12
+static void rk_platz(void){ slli(t2, RX(SP), 1); andi(t2, t2, 0x3FC); add(t2, t2, s0); }
+static u32 *ruf_p, ruf_ziel;                 /* offener Ruf des Blocks, seine Erstverkettung steht hinter dem Block */
+static void rk_ablegen(void){ rk_platz(); w((u32)a0 << 7 | 0x17); sw(a0, t2, OFFS(rk)); }      /* danach folgt genau ein Wort bis zur Rueckkehrstelle */
 static void bail_wenn(int c, int a, int b, u32 ip, u32 rest){ bail[nbail].p = bra(c, a, b); bail[nbail].ip = ip; bail[nbail].art = 0; bail[nbail++].rest = rest; }
-static struct { u32 *p, *zur; u8 art, r, b; s16 o; } lang[4 * MAXI]; static int nlang;
+static struct { u32 *p, *zur; u8 art, r, b; s16 o; } lang[8 * MAXI]; static int nlang;
 
 /* --- Speicheroperand: a5 + mo --- */
 static int bp_da;                            /* a3 = Zeiger auf SS:BP gueltig */
@@ -330,10 +344,11 @@ static void schieb(int r, int wd, int d, int a, int n, u32 L){
     if (wd) zext16(d, t0); else andi(d, t0, 255);
 }
 static void indirekt(int rip, int rcsb){   /* rip = neues IP (Register, 16 Bit), rcsb = Register mit CS-Basis oder -1 = Block-CS */
+    if (rcsb == -2) { I(0, x0, ra, RK_WEG, 0x67); return; }      /* Ruecksprung: a2 = CS:IP, ra = Rueckkehrstelle */
     sw(rip, s0, OFFS(ip));
     if (rcsb < 0) { li(t0, (u32)(uintptr_t)tbl + ccs * 64); slli(t1, rip, 2); }
     else { add(t1, rcsb, rip); slli(t1, t1, 2); li(t0, (u32)(uintptr_t)tbl); }
-    add(t0, t0, t1); lw(t0, t0, 0); u32 *p = bra(BEQ, t0, x0); jr(t0); fix(p); jal(x0, st_plain);
+    add(t0, t0, t1); lw(t1, t0, 0); u32 *p = bra(BEQ, t1, x0); jr(t1); fix(p); jal(x0, st_plain);      /* t0 waere fuer die CPU ein Ruecksprung und wuerde falsch vorhergesagt */
 }
 /* Sprungbedingung aus den Flags; gibt Zweigstelle zurueck (springt, wenn erfuellt) */
 static u32 *zweig(int c){
@@ -372,6 +387,7 @@ static u32 *rufcode(u32 fn){
     lw(a6, s0, OFFS(sb)); add(a6, a6, s1); lw(a7, s0, OFFS(sb) + DS * 4); add(a7, a7, s1); lw(t5, s0, OFFS(sb) + SS * 4); add(t5, t5, s1);
     jr(t0); return e;
 }
+static void rk_leeren(void){ for (int i = 0; i < 256; i++) cpu.rk[i] = (u32)(uintptr_t)st_rueck - RK_WEG; }
 static void grundcode(void){
     cp = code;
     /* Einstieg: a0 = Ziel. Sichert s0-s11, laedt den Zustand. */
@@ -393,6 +409,15 @@ static void grundcode(void){
     st_patch = cp; addi(t2, t0, -4); lhu(t1, t0, 0); sw(t1, s0, OFFS(ip)); jal(x0, raus);
     st_nopatch = cp; mv(t2, x0); lhu(t1, t0, 0); sw(t1, s0, OFFS(ip)); lhu(t1, t0, 2); add(LEFT, LEFT, t1); jal(x0, raus);
     st_plain = cp; mv(t2, x0); jal(x0, raus);
+    /* Sprung nach CS:IP in a2 (CS ist schon gesetzt) */
+    st_rueck = cp; zext16(t1, a2); sw(t1, s0, OFFS(ip)); srli(t2, a2, 16); slli(t2, t2, 4); add(t1, t1, t2); slli(t1, t1, 2); li(t0, (u32)(uintptr_t)tbl); add(t0, t0, t1);
+    lw(t1, t0, 0); { u32 *p = bra(BEQ, t1, x0); jr(t1); fix(p); jal(x0, st_plain); }
+    rk_leeren();
+    st_patch_ruf = cp; lhu(t1, t0, 0); lw(t2, t0, 4); sw(t1, s0, OFFS(ip)); jal(x0, raus);
+    st_rep = cp; addi(sp, sp, -16); sw(t0, sp, 0); sw(CF, sp, 4); sw(OF, sp, 8); sw(AF, sp, 12);
+    { static const u8 r[4] = {SI, DI, CX, AX}; for (int i = 0; i < 4; i++) sh(RX(r[i]), s0, OFFS(r) + r[i] * 2); li(t1, (u32)(uintptr_t)rep_op); I(0, ra, t1, 0, 0x67); for (int i = 0; i < 3; i++) lhu(RX(r[i]), s0, OFFS(r) + r[i] * 2); }
+    sub(LEFT, LEFT, a0); lw(t0, sp, 0); lw(CF, sp, 4); lw(OF, sp, 8); lw(AF, sp, 12); addi(sp, sp, 16);
+    lw(a6, s0, OFFS(sb)); add(a6, a6, s1); lw(a7, s0, OFFS(sb) + DS * 4); add(a7, a7, s1); lw(t5, s0, OFFS(sb) + SS * 4); add(t5, t5, s1); jr(t0);
     st_ein40 = rufcode((u32)(uintptr_t)zg_ein); st_aus43 = rufcode((u32)(uintptr_t)zg_aus);
     while ((uintptr_t)cp & 63) w(0x13);
 }
@@ -407,7 +432,7 @@ static int schreibt_bp(const In *d){      /* BP oder SS womoeglich veraendert */
 }
 static int schreibt_esbx(const In *d){    /* BX (auch BL/BH) oder ES womoeglich veraendert */
     int op = d->op, reg = MO(d) == 3, rg = RG(d), rm = RMM(d);
-    if (op == 0x43 || op == 0x4B || op == 0x5B || op == 0x93 || op == 0xBB || op == 0xB3 || op == 0xB7 || op == 0x07 || op == 0xC4 || op == 0xE4 || op == 0xE6) return 1;
+    if (op == 0x43 || op == 0x4B || op == 0x5B || op == 0x93 || op == 0xBB || op == 0xB3 || op == 0xB7 || op == 0x07 || op == 0xC4 || op == 0xE4 || op == 0xE6 || op == 0xF3) return 1;
     if (op == 0x8E) return rg == ES;
     if (op == 0xC5) return rg == BX;
     if (!reg && (op == 0x88 || op == 0x89 || (op >= 0x38 && op < 0x3C))) return 0;
@@ -415,6 +440,27 @@ static int schreibt_esbx(const In *d){    /* BX (auch BL/BH) oder ES womoeglich 
     return hat && ((rg & 3) == 3 || (reg && (rm & 3) == 3));
 }
 static int vormerken(int q, u32 cs, u32 ip){ if (ar_h[q] - ar_t[q] >= ZIELE) return 0; arbeit[q][ar_h[q]++ & (ZIELE - 1)] = cs << 16 | ip; return 1; }
+/* Ketten: Geht ein Block mit einem festen Sprung oder einfach weiter und ist das Ziel noch nicht uebersetzt, folgt es unmittelbar
+ * dahinter. Das spart den Sprung, den Platz in der Sprungvorhersage und Befehlscache; Seitenausstiege stehen am Ende der Kette. */
+#ifndef KETTE
+#define KETTE 8
+#endif
+static int kette_an = 1, n_kette; static u32 *kette_start; static s32 naechst; static int ist_division(u32 lin);
+static struct { u32 lin, *aussen; } glied[KETTE + 1];
+static void weiter(u32 z){
+    u32 l = ccs * 16 + z;
+    if (kette_an && n_kette < KETTE && ziel_cs == ccs && !tbl[l] && !kopf[l] && l >= 0x500 && l < 0xA0000 && z <= 0xFFE0 && cp - kette_start + 3 * nbail + 5 * nlang < 300 && !ist_division(l)) naechst = (s32)z;
+    else ausstieg(z, 0, 1);
+}
+/* Ruf nach zcs:z (z < 0: Ziel CS:IP steht in a2), Rueckkehr nach nip; Rueckkehradresse liegt schon auf dem Stapel */
+static void ruf(s32 z, u32 zcs, u32 nip){
+    rk_ablegen();
+    if (z < 0) jal(ra, st_rueck); else { ruf_p = cp; ruf_ziel = zcs << 16 | (u32)z; w(0); }
+    li(t1, ccs << 16 | nip); bail[nbail].p = bra(BNE, a2, t1); bail[nbail].ip = 0; bail[nbail].rest = 0; bail[nbail++].art = 4;
+    jal(t0, st_patch); w(nip);               /* nicht in offen[]: sonst wuerde hinter jedem Ruf auf Verdacht uebersetzt */
+}
+/* Stelle p (Bit 0: Ruf) fest mit Code c verbinden */
+static void verketten(u32 p, u32 *c){ u32 *q = (u32 *)(uintptr_t)(p & ~1u); *q = jenc(p & 1 ? ra : x0, (s32)((u8 *)c - (u8 *)q)); }
 /* Bedingter Sprung an Stelle b (springt bei erfuellter Bedingung). Rueckgabe 1 = Block zu Ende */
 static int sprung(u32 *b, int i, int n, int zi, u32 ip, u32 nip, u32 z, u32 *dir, u8 *bp_v){
     if (i + 1 < n) {                         /* mitten im Block: Nichtsprung laeuft weiter */
@@ -422,8 +468,8 @@ static int sprung(u32 *b, int i, int n, int zi, u32 ip, u32 nip, u32 z, u32 *dir
         if (zi >= 0) { bail[nbail].art = 3; bail[nbail].ip = (u32)zi; bail[nbail].rest = (u32)(zi - i - 1); if (!bp_da) bp_v[zi] = 0; }
         nbail++; return 0; }
     s32 o = (s32)((u8 *)dir - (u8 *)b);
-    if (z == ip && o > -4000) { u32 v = *b; *b = benc(v >> 12 & 7, v >> 15 & 31, v >> 20 & 31, o); ausstieg(nip, 0, 1); return 1; }
-    ausstieg(nip, 0, 1); fix(b); if (z == ip) jal(x0, dir); else ausstieg(z, 0, 1); return 1;
+    if (z == ip && o > -4000) { u32 v = *b; *b = benc(v >> 12 & 7, v >> 15 & 31, v >> 20 & 31, o); weiter(nip); return 1; }
+    bail[nbail].p = b; bail[nbail].rest = 0; bail[nbail].art = z == ip ? 2 : 1; bail[nbail++].ip = z; weiter(nip); return 1;
 }
 /* --- Kurze innere Schleifen (Bildspalten zeichnen u. ae.) ---
  * Zweite Uebersetzung fuer Schleifen mit LOOP, die nur Bytes kopieren und 16-Bit-Zeiger/Zaehler addieren. Register stehen
@@ -579,10 +625,12 @@ static void flott(const In *in, int n, u32 csb, u32 ip, const s8 *zi, const u8 *
 static u32 quer[0x110000]; static u8 quer_n[0x110000], len_[0x110000], live_[0x110000];
 static u32 quersumme(u32 lin){ u32 h = 1; for (int i = 0; i < 8; i++) h = h * 31 + ram[lin + i]; return h; }
 #endif
-/* Blockanfang: ein[-1] = CS | Laenge der CS-Pruefung << 16, dann die Pruefung (fuer Einspruenge ueber tbl[]), dann der Direkteinstieg */
+/* Blockanfang: ein[-2] = Direkteinstieg, ein[-1] = CS, dann die Pruefung von CS (fuer Einspruenge ueber tbl[]), dann der Direkteinstieg.
+ * Bei den hinteren Gliedern einer Kette steht das alles hinter der Kette, mit einem Sprung zum Direkteinstieg. */
+static u32 *ord_fest[KETTE + 2]; static int n_fest;     /* Einstiege ueber tbl[]; davor stehen zwei Datenwoerter */
 static u32 *kopfteil(u32 cs, u32 **ein){
-    u32 *k = cp; w(0); *ein = cp; lhu(t0, s0, OFFS(s) + CS * 2); li(t1, cs); u32 *b = bra(BEQ, t0, t1); jal(x0, st_plain); fix(b);
-    *k = cs | (u32)(cp - *ein) << 16; return cp;
+    u32 *k = cp; w(0); w(cs); *ein = cp; if (n_fest < KETTE + 2) ord_fest[n_fest++] = cp; lhu(t0, s0, OFFS(s) + CS * 2); li(t1, cs); u32 *b = bra(BEQ, t0, t1); jal(x0, st_plain); fix(b);
+    *k = (u32)(uintptr_t)cp; return cp;
 }
 /* 32-Bit-Division der Compiler-Laufzeitbibliothek: DX:AX / BP:BX, Rest DI:SI, ein Bit je Durchlauf. In Spielszenen rund
  * 6 % aller PC-Befehle. Mit 32-Bit-Registern dieselbe Schleife, im Regelfall (32 Bit ab Rest 0) eine einzige Division. */
@@ -649,11 +697,9 @@ static int verschmilzt(const In *in, const u8 *lbl, int i, int n){
 static int in_a0(const In *in, const u8 *lbl, int i, int r){
     return i && !lbl[i] && ((in[i-1].op == 0xAC && r == 0) || (in[i-1].op == 0x8A && MO(&in[i-1]) != 3 && RG(&in[i-1]) == r));
 }
-/* Uebersetzt den Block ab cs:ip. Rueckgabe: Einstieg (nach CS-Pruefung) oder 0 = Interpreter. */
-static u32 *uebersetzen(u32 cs, u32 ip){
+/* Ein Block; Rueckgabe wie uebersetzen() */
+static u32 *block(u32 cs, u32 ip){
     In in[MAXI + 1]; int n = 0; u32 csb = cs * 16, p = ip, lin = csb + ip;
-    if (cp > code + CODE_WORDS - 8192) leeren();
-    if (ist_division(lin)) return division(cs, ip);
     int schleife = kopf[lin]; s8 zi[MAXI + 1]; u8 lbl[MAXI + 1];
     if (schleife) kopf[lin] = 2;
     while (n < MAXI) { In *d = &in[n]; if (n && ist_division(csb + p)) break; dec(d, csb, p); if (d->bad) break; p = (p + d->len) & 0xffff; n++;
@@ -675,7 +721,7 @@ static u32 *uebersetzen(u32 cs, u32 ip){
     /* Flags rueckwaerts; CL-Schieben mit lebenden Flags beendet den Block vorher */
     u32 L;
 nochmal:
-    if (!n) { tbl[lin] = (u32)(uintptr_t)st_plain; return 0; }
+    if (!n) { tbl[lin] = (u32)(uintptr_t)st_plain; if (n_kette) { ausstieg(ip, 0, 1); tbl[lin] = (u32)(uintptr_t)st_plain; } return 0; }
     memset(lbl, 0, sizeof lbl);
     for (int i = 0; i < n; i++) { In *d = &in[i]; zi[i] = -1; if (!d->end || i == n - 1 || ((d->op == 0xEB || d->op == 0xE9) && !d->m)) continue;
         u32 z = (d->ip + d->len + d->imm) & 0xffff; for (int j = i + 1; j < n; j++) if (in[j].ip == z) { zi[i] = (s8)j; lbl[j] = 1; break; } }
@@ -699,11 +745,11 @@ nochmal:
       for (int i = n - 1; i >= 0; i--) { int op = in[i].op;
         if (in[i].end) { if (i == n - 1 || zi[i] < 0) { if (i == n - 1 || in[i].m || (op != 0xEB && op != 0xE9)) h = 255; } else h = ov[(int)zi[i]] | (in[i].m && (op == 0xEB || op == 0xE9) ? 0 : h); }
         oben[i] = (u8)h; h = oben_noetig(&in[i], h); ov[i] = (u8)h; } }
-    nbail = nlang = 0; ccs = ziel_cs = cs; blk_n = n; jit_bloecke++;
+    const int bail0 = nbail; blk_n = n; jit_bloecke++;
 #ifdef JIT_PRUEF
     len_[lin] = (u8)n; live_[lin] = (u8)blk_live; for (int i = 0; i < n; i++) if ((in[i].op & 0xFD) == 0xE4) live_[lin] = 255;     /* Zeitgeber: nicht wiederholbar */
 #endif
-    u32 *ein, *aussen = kopfteil(cs, &ein);
+    u32 *ein = 0, *aussen = n_kette ? cp : kopfteil(cs, &ein);
     if (schleife) flott(in, n, csb, ip, zi, lbl);
     u32 *dir = cp;                           /* Ruecksprung der normalen Fassung: ohne die Pruefungen von flott() */
     addi(LEFT, LEFT, -n); bail_wenn(BLT, LEFT, x0, ip, n);
@@ -796,6 +842,14 @@ nochmal:
             ori(a0, a0, 2); andi(t0, CF, 1); or(a0, a0, t0); andi(t0, AF, 16); or(a0, a0, t0); seqz(t0, ZSP); slli(t0, t0, 6); or(a0, a0, t0); srli(t0, ZSP, 31); slli(t0, t0, 7); or(a0, a0, t0);
             srli(t0, OF, 15); andi(t0, t0, 1); slli(t0, t0, 11); or(a0, a0, t0);
             lw(t0, s0, OFFS(tf)); slli(t0, t0, 8); or(a0, a0, t0); lw(t0, s0, OFFS(iff)); slli(t0, t0, 9); or(a0, a0, t0); push_(a0); break;   /* DF ist hier 0 */
+        case 0x9D:                               /* POPF; mit TF, DF oder wartendem Interrupt macht es der Interpreter */
+            add(a5, t5, RX(SP)); lhu(a0, a5, 0); andi(t0, a0, 0x500); bail_wenn(BNE, t0, x0, d->ip, rest);
+            li(t1, (u32)(uintptr_t)&irr); lw(t0, t1, 0); li(t1, (u32)(uintptr_t)&imr); lw(t1, t1, 0); xori(t1, t1, -1); and(t0, t0, t1); snez(t0, t0); slli(t0, t0, 9); and(t0, t0, a0); bail_wenn(BNE, t0, x0, d->ip, rest);
+            addi(RX(SP), RX(SP), 2); zext16(RX(SP), RX(SP)); srli(t0, a0, 9); andi(t0, t0, 1); sw(t0, s0, OFFS(iff)); sw(x0, s0, OFFS(tf));
+            if (L & FC) andi(CF, a0, 1); if (L & FA) andi(AF, a0, 16); if (L & FO) { srli(OF, a0, 11); andi(OF, OF, 1); slli(OF, OF, 15); }
+            if (L & FZ) { srli(t0, a0, 1); andi(t0, t0, 2); ori(t0, t0, 1); srli(t1, a0, 7); andi(t1, t1, 1); sub(t1, x0, t1); slli(t1, t1, 8); or(t0, t0, t1); srli(t1, a0, 6); andi(t1, t1, 1); addi(t1, t1, -1); and(ZSP, t0, t1); }
+            break;
+        case 0xF3: li(a0, d->imm | (u32)(d->seg + 1) << 8); jal(t0, st_rep); bp_da = es_da = 0; memset(bp_v + i, 0, sizeof bp_v - (size_t)i); break;
         case 0xFA: sw(x0, s0, OFFS(iff)); break;
         case 0xFB:                               /* STI; wartet schon ein Interrupt, macht es der Interpreter */
             li(t1, (u32)(uintptr_t)&irr); lw(t0, t1, 0); li(t1, (u32)(uintptr_t)&imr); lw(t1, t1, 0); xori(t1, t1, -1); and(t0, t0, t1); bail_wenn(BNE, t0, x0, d->ip, rest);
@@ -857,43 +911,118 @@ nochmal:
                 rem_(t2, t0, a1); zext16(RX(DX), t2); zext16(RX(AX), t1); break;
             } break; }
         /* --- Blockenden --- */
-        case 0xE8: li(a0, nip); push_(a0); /* fallthrough */
-        case 0xE9: case 0xEB: { u32 z = (nip + d->imm) & 0xffff; if (i + 1 < n && d->m) { sprung(bra(BEQ, x0, x0), i, n, zi[i], ip, nip, z, dir, bp_v); break; } if (i + 1 < n) break; if (z == ip) jal(x0, dir); else ausstieg(z, 0, 1); zu = 1; break; }
-        case 0x9A: lhu(a0, s0, OFFS(s) + CS * 2); push_(a0); li(a0, nip); push_(a0); /* fallthrough */
+        case 0xE8: li(a0, nip); push_(a0); ruf((s32)((nip + d->imm) & 0xffff), cs, nip); zu = 1; break;
+        case 0xE9: case 0xEB: { u32 z = (nip + d->imm) & 0xffff; if (i + 1 < n && d->m) { sprung(bra(BEQ, x0, x0), i, n, zi[i], ip, nip, z, dir, bp_v); break; } if (i + 1 < n) break; if (z == ip) jal(x0, dir); else weiter(z); zu = 1; break; }
+        case 0x9A: li(a0, cs); push_(a0); li(a0, nip); push_(a0); li(a0, d->imm2); setseg(CS, a0); ruf((s32)d->imm, d->imm2, nip); zu = 1; break;
         case 0xEA: li(a0, d->imm2); setseg(CS, a0); ziel_cs = d->imm2; ausstieg(d->imm, 0, 1); zu = 1; break;
-        case 0xC2: case 0xC3: pop_(a0); if (op == 0xC2) { li(t0, d->imm); add(RX(SP), RX(SP), t0); zext16(RX(SP), RX(SP)); } indirekt(a0, -1); zu = 1; break;
-        case 0xCA: case 0xCB: pop_(a0); pop_(a1); if (op == 0xCA) { li(t0, d->imm); add(RX(SP), RX(SP), t0); zext16(RX(SP), RX(SP)); } setseg(CS, a1); mv(a2, t0); indirekt(a0, a2); zu = 1; break;
+        case 0xC2: case 0xC3: rk_platz(); lw(ra, t2, OFFS(rk)); pop_(a0); li(a2, cs << 16); or(a2, a2, a0); if (op == 0xC2) { li(t0, d->imm); add(RX(SP), RX(SP), t0); zext16(RX(SP), RX(SP)); } indirekt(a0, -2); zu = 1; break;
+        case 0xCA: case 0xCB: rk_platz(); lw(ra, t2, OFFS(rk)); pop_(a0); pop_(a1); slli(a2, a1, 16); or(a2, a2, a0); if (op == 0xCA) { li(t0, d->imm); add(RX(SP), RX(SP), t0); zext16(RX(SP), RX(SP)); } setseg(CS, a1); indirekt(a0, -2); zu = 1; break;
         case 0xE2: addi(RX(CX), RX(CX), -1); zext16(RX(CX), RX(CX)); /* fallthrough */
         case 0xE3: { u32 *b = bra(op == 0xE2 ? BNE : BEQ, RX(CX), x0); zu = sprung(b, i, n, zi[i], ip, nip, (nip + d->imm) & 0xffff, dir, bp_v); break; }
         case 0xFF: if (rg == 6) { if (reg) { mv(a0, RX(rm)); } else { mem(d); ld16(a0); } push_(a0); break; }
             if (rg < 2) { int a = a0; if (reg) a = RX(rm); else { mem(d); ld16(a0); } incdec(1, rg, reg ? a : -1, a, L); if (!reg) st16(t0); break; }
-            if (rg == 2 || rg == 4) { if (reg) mv(a0, RX(rm)); else { mem(d); ld16(a0); } if (rg == 2) { li(a1, nip); push_(a1); } indirekt(a0, -1); zu = 1; break; }
-            mem(d); ld16o(a0, 0); ld16o(a1, 2); if (rg == 3) { lhu(a2, s0, OFFS(s) + CS * 2); push_(a2); li(a2, nip); push_(a2); } setseg(CS, a1); mv(a2, t0); indirekt(a0, a2); zu = 1; break;
+            if (rg == 2 || rg == 4) { if (reg) mv(a0, RX(rm)); else { mem(d); ld16(a0); } if (rg == 2) { li(a2, cs << 16); or(a2, a2, a0); li(a1, nip); push_(a1); ruf(-1, 0, nip); } else indirekt(a0, -1); zu = 1; break; }
+            mem(d); ld16o(a0, 0); ld16o(a1, 2); if (rg == 3) { li(a2, cs); push_(a2); li(a2, nip); push_(a2); setseg(CS, a1); slli(a2, a1, 16); or(a2, a2, a0); ruf(-1, 0, nip); zu = 1; break; } setseg(CS, a1); mv(a2, t0); indirekt(a0, a2); zu = 1; break;
         default: if (op >= 0x70 && op < 0x80) {
                 u32 *b = d->m ? cmp_zweig(op & 15, d->m - 1, d->disp & 255, d->disp >> 8) : zweig(op & 15);
                 zu = sprung(b, i, n, zi[i], ip, nip, (nip + d->imm) & 0xffff, dir, bp_v); break; }
         }
     }
-    if (!zu) ausstieg(p = (in[n-1].ip + in[n-1].len) & 0xffff, 0, 1);
-    lange_wege();
-    ziel_cs = cs;                            /* ein ferner Sprung am Ende gilt nicht fuer die Seitenausstiege */
-    for (int i = 0; i < nbail; i++) { int a = bail[i].art;
+    if (!zu) weiter((in[n-1].ip + in[n-1].len) & 0xffff);
+    { int k = bail0; for (int i = bail0; i < nbail; i++) {      /* Ziele im Block sind jetzt bekannt */
+        if (bail[i].art == 2) bail[i].wo = dir;
+        if (bail[i].art == 3) { bail[i].wo = marke[bail[i].ip];
 #ifndef JIT_GENAU         /* LEFT ist nur ein Zeitbudget: uebersprungene Befehle im Block zurueckzuzaehlen lohnt nicht */
-        if (a == 3) { u32 v = *bail[i].p; *bail[i].p = benc(v >> 12 & 7, v >> 15 & 31, v >> 20 & 31, (s32)((u8 *)marke[bail[i].ip] - (u8 *)bail[i].p)); continue; }
+            u32 v = *bail[i].p; *bail[i].p = benc(v >> 12 & 7, v >> 15 & 31, v >> 20 & 31, (s32)((u8 *)bail[i].wo - (u8 *)bail[i].p)); continue;
 #endif
-        fix(bail[i].p);
-        if (a && bail[i].rest) addi(LEFT, LEFT, (int)bail[i].rest);
-        if (!a) ausstieg(bail[i].ip, bail[i].rest, 0); else if (a == 1) ausstieg(bail[i].ip, 0, 1); else jal(x0, a == 2 ? dir : marke[bail[i].ip]); }
+        }
+        bail[k++] = bail[i]; }
+      nbail = k; }
     { In *e = &in[n-1]; int op = e->op; u32 z = (e->ip + e->len + e->imm) & 0xffff;       /* Rueckwaertssprung: Ziel ist ein Schleifenkopf */
       if (e->end && z <= e->ip && ((op >= 0x70 && op < 0x80) || op == 0xE2 || op == 0xEB || op == 0xE9) && !kopf[csb + z]) { kopf[csb + z] = 1; vormerken(dran, cs, z); } }
-    tbl[lin] = (u32)(uintptr_t)ein;
+    tbl[lin] = ein ? (u32)(uintptr_t)ein : (u32)(uintptr_t)st_plain;        /* hintere Glieder: vorlaeufig, bis kette_ende() */
+    glied[n_kette].lin = lin; glied[n_kette].aussen = aussen;
     return aussen;
+}
+/* --- Umordnen: Die CPU wartet zwei Takte, wenn ein Befehl ein eben geladenes oder multipliziertes Ergebnis braucht. Zwischen zwei
+ * Spruengen oder Sprungzielen zieht ordnen() darum unabhaengige Befehle vor. Laeuft ueber den fertigen Code einer Kette: Alle Ziele
+ * stehen dann in den Zweigen selbst. Ablegen und Laden tauschen nur, wenn beide denselben Zeiger mit getrennten Versaetzen nutzen. */
+typedef struct { u8 q1, q2, z, lat, mem, zr; s16 von, bis; } Bf;
+static int zerlege_rv(u32 i, Bf *b){                    /* 0 = Grenze: Spruenge, AUIPC, Daten, Unbekanntes */
+    u32 op = i & 127, d = i >> 7 & 31, f3 = i >> 12 & 7, s = i >> 15 & 31, q = i >> 20 & 31; b->mem = b->lat = b->q2 = 0; b->q1 = (u8)s; b->z = (u8)d;
+    switch (op) {
+    case 0x37: b->q1 = 0; return 1;
+    case 0x13: return 1;
+    case 0x33: b->q2 = (u8)q; if (i >> 25 == 1) b->lat = 2; return 1;
+    case 0x03: b->lat = 2; b->mem = 1; b->zr = (u8)s; b->von = (s16)((s32)i >> 20); b->bis = (s16)(b->von + (1 << (f3 & 3))); return 1;
+    case 0x23: b->q2 = (u8)q; b->z = 0; b->mem = 2; b->zr = (u8)s; b->von = (s16)(((s32)i >> 25) * 32 + (s32)d); b->bis = (s16)(b->von + (1 << (f3 & 3))); return 1; }
+    return 0; }
+#define ORD_WEIT 12
+static void ordne(u32 *a, const Bf *b, int n, int e1_, int e2_){       /* hoechstens 32 Befehle, gewaehlt unter den naechsten ORD_WEIT offenen; e1_, e2_: Register des Zweigs dahinter */
+    static u32 vor[32], neu[32], liest[32]; static s8 letzter[32]; static u8 hoch[32], da_[32], q1[32], q2[32], ms[32], lst[33]; int nm = 0;      /* letzter: Nummer + 1 */
+    for (int i = 0; i < n; i++) { const Bf *y = &b[i]; u32 bit = 1u << i, v = 0; int r = y->z, u = y->q1, x_ = y->q2; q1[i] = (u8)letzter[u]; q2[i] = (u8)letzter[x_]; hoch[i] = 0;
+        if (q1[i]) v |= 1u << (q1[i] - 1); if (q2[i]) v |= 1u << (q2[i] - 1);
+        if (y->mem) { for (int k = 0; k < nm; k++) { int j = ms[k]; const Bf *x = &b[j]; if ((x->mem | y->mem) & 2 && (x->zr != y->zr || letzter[x->zr] > j + 1 || (x->bis > y->von && y->bis > x->von))) v |= 1u << j; } ms[nm++] = (u8)i; }
+        if (r) { v |= liest[r]; if (letzter[r]) v |= 1u << (letzter[r] - 1); }
+        if (u) liest[u] |= bit; if (x_) liest[x_] |= bit; if (r) { letzter[r] = (s8)(i + 1); liest[r] = 0; } vor[i] = v & ~bit; }
+    if (letzter[e1_]) hoch[letzter[e1_] - 1] = (u8)(1 + b[letzter[e1_] - 1].lat); if (letzter[e2_]) hoch[letzter[e2_] - 1] = (u8)(1 + b[letzter[e2_] - 1].lat);
+    for (int i = n - 1; i > 0; i--) { int j = q1[i] - 1; if (j >= 0) { int h = hoch[i] + 1 + b[j].lat; if (h > hoch[j]) hoch[j] = (u8)h; } j = q2[i] - 1; if (j >= 0) { int h = hoch[i] + 1 + b[j].lat; if (h > hoch[j]) hoch[j] = (u8)h; } }
+    memset(liest, 0, sizeof liest); memset(letzter, 0, sizeof letzter); memset(da_, 0, sizeof da_); for (int i = 0; i < n; i++) lst[i] = (u8)i;
+    u32 rest_ = n == 32 ? ~0u : (1u << n) - 1; int takt = 0, rest = n;
+    for (int k = 0; k < n; k++) { int best = -1, bz = 0, bs = 0, bh = 0, f = rest < ORD_WEIT ? rest : ORD_WEIT;
+        for (int s = 0; s < f; s++) { int i = lst[s]; if (vor[i] & rest_) continue; int z = da_[b[i].q1], z2 = da_[b[i].q2]; if (z2 > z) z = z2; if (z < takt) z = takt; if (best < 0 || z < bz || (z == bz && hoch[i] > bh)) { best = i; bz = z; bs = s; bh = hoch[i]; } }
+        rest_ &= ~(1u << best); neu[k] = a[best]; takt = bz + 1; if (b[best].z) da_[b[best].z] = (u8)(takt + b[best].lat); rest--; for (int s = bs; s < rest; s++) lst[s] = lst[s + 1]; }
+    for (int i = 0; i < n; i++) a[i] = neu[i]; }
+#define ORD_MAX 4096
+static void ordnen(u32 *a, u32 *e){
+    static u8 ziel[ORD_MAX + 1]; static Bf b[32]; int l = (int)(e - a); if (l > ORD_MAX) return; memset(ziel, 0, (size_t)l + 1);
+    for (int i = 0; i < l; i++) { u32 v = a[i], op = v & 127; s32 o;
+        if (op == 0x63) o = (s32)v >> 31 << 12 | (s32)((v >> 7 & 1) << 11 | (v >> 25 & 63) << 5 | (v >> 8 & 15) << 1);
+        else if (op == 0x6F) { o = (s32)v >> 31 << 20 | (s32)((v >> 12 & 255) << 12 | (v >> 20 & 1) << 11 | (v >> 21 & 1023) << 1); if ((v >> 7 & 31) == t0) for (int k = 1; k <= 3 && i + k <= l; k++) ziel[i + k] = 1; }      /* dahinter koennen zwei Datenwoerter stehen */
+        else continue;
+        o = i + o / 4; if (o >= 0 && o < l) ziel[o] = 1; }
+    for (int i = 0; i < n_fest; i++) { int o = (int)(ord_fest[i] - a); for (int k = -2; k <= 0; k++) if (o + k >= 0 && o + k < l) ziel[o + k] = 1; }
+    for (int p = 0; p < l; ) { int n = 0, wartet = 0;
+        for (; n < 32 && p + n < l && (!n || !ziel[p + n]) && zerlege_rv(a[p + n], &b[n]); n++) for (int d = 1; d <= 2 && d <= n; d++) { const Bf *x = &b[n - d]; if (x->z && x->lat >= d && (x->z == b[n].q1 || x->z == b[n].q2)) wartet = 1; }
+        u32 v = p + n < l ? a[p + n] : 0; int zw = (v & 127) == 0x63, e1_ = zw ? v >> 15 & 31 : 0, e2_ = zw ? v >> 20 & 31 : 0;
+        if (zw) for (int d = 1; d <= 2 && d <= n; d++) { const Bf *x = &b[n - d]; if (x->z && x->lat >= d && (x->z == e1_ || x->z == e2_)) wartet = 1; }
+        if (wartet && n > 2) ordne(a + p, b, n, e1_, e2_); p += n ? n : 1; } }
+static void kette_ende(u32 cs){
+    lange_wege(); nlang = 0;
+    if (ruf_p) {                             /* erster Durchlauf eines Rufs: Ziel uebersetzen lassen, danach springt ruf_p direkt */
+        *ruf_p = jenc(ra, (s32)((u8 *)cp - (u8 *)ruf_p));
+        if (noffen < ZIELE) { offen[noffen].p = (u32)(uintptr_t)ruf_p | 1; offen[noffen++].ziel = ruf_ziel; }
+        jal(t0, st_patch_ruf); w(ruf_ziel & 0xffff); w((u32)(uintptr_t)ruf_p | 1); }
+    ziel_cs = cs;                            /* ein ferner Sprung am Ende gilt nicht fuer die Seitenausstiege */
+    for (int i = 0; i < nbail; i++) { int a = bail[i].art;
+        fix(bail[i].p); if (a == 4) { jal(x0, st_rueck); continue; }
+        if (a && bail[i].rest) addi(LEFT, LEFT, (int)bail[i].rest);
+        if (!a) ausstieg(bail[i].ip, bail[i].rest, 0); else if (a == 1) ausstieg(bail[i].ip, 0, 1); else jal(x0, bail[i].wo); }
+    for (int i = 1; i < n_kette; i++) { u32 *ein, *h = kopfteil(cs, &ein); h[0] = 0; ein[-2] = (u32)(uintptr_t)glied[i].aussen; jal(x0, glied[i].aussen); tbl[glied[i].lin] = (u32)(uintptr_t)ein; }
+}
+/* Uebersetzt den Block ab cs:ip und was unmittelbar folgt. Rueckgabe: Einstieg (nach CS-Pruefung) oder 0 = Interpreter. */
+u32 jit_weit;
+static u32 *uebersetzen(u32 cs, u32 ip){
+    if (cp > code + CODE_WORDS - 8192) leeren();
+    if (ist_division(cs * 16 + ip)) return division(cs, ip);
+    int an = kette_an; u32 offen0 = noffen, lin = cs * 16 + ip; u8 k0 = kopf[lin]; u32 t0_ = tbl[lin];
+    for (;;) {
+        nbail = nlang = n_kette = n_fest = weit = 0; ruf_p = 0; ccs = ziel_cs = cs; kette_start = cp; naechst = -1;
+        u32 *c = block(cs, ip); if (!c) { kette_an = an; return 0; }
+        n_kette = 1;
+        while (naechst >= 0) { u32 z = (u32)naechst; naechst = -1; ziel_cs = cs; if (!block(cs, z)) break; n_kette++; }
+        kette_ende(cs);
+        if (!weit) { ordnen(kette_start, cp); kette_an = an; return c; }
+        jit_weit++; for (int i = 1; i < n_kette; i++) tbl[glied[i].lin] = 0;       /* zu lang fuer die Zweige: ohne Kette noch einmal */
+        noffen = offen0; kopf[lin] = k0; tbl[lin] = t0_; if (!kette_an) { kette_an = an; tbl[lin] = (u32)(uintptr_t)st_plain; return 0; }
+        kette_an = 0;
+    }
 }
 
 /* Uebersetzung zu cs:ip oder 0. Bei fremdem CS auf derselben Adresse gilt sie nicht. */
 static u32 *da(u32 cs, u32 ip){
     u32 e = tbl[cs * 16 + ip]; if (!e || e == (u32)(uintptr_t)st_plain) return 0;
-    u32 *c = (u32 *)(uintptr_t)e, k = c[-1]; return (k & 0xffff) == cs ? c + (k >> 16) : 0;
+    u32 *c = (u32 *)(uintptr_t)e; return c[-1] == cs ? (u32 *)(uintptr_t)c[-2] : 0;
 }
 __attribute__((unused)) static u32 *suche(u32 cs, u32 ip){
     if (tbl[cs * 16 + ip] == (u32)(uintptr_t)st_plain) return 0;
@@ -920,7 +1049,7 @@ static void abarbeiten(u32 us){
     u32 n = noffen; noffen = 0;
     for (u32 i = 0; i < n; i++) { u32 *c = da(offen[i].ziel >> 16, offen[i].ziel & 0xffff);
         if (kopf[(offen[i].ziel >> 16) * 16 + (offen[i].ziel & 0xffff)] == 1) c = 0;    /* wird noch ersetzt */
-        if (c) *offen[i].p = jenc(x0, (s32)((u8 *)c - (u8 *)offen[i].p)); else offen[noffen++] = offen[i]; }
+        if (c) verketten(offen[i].p, c); else offen[noffen++] = offen[i]; }
     if (noffen > ZIELE / 2) noffen = 0;      /* was uebrig bleibt, verkettet jit_run beim ersten Durchlauf */
     if (neu || n != noffen) code_gueltig();
 }
@@ -928,7 +1057,7 @@ static u32 laenge(u32 cs, u32 ip){ In d; u32 n = 0, p = ip; while (n < MAXI) { d
 
 #ifdef JIT_PRUEF
 static u32 kopie[0x2C000], nach[0x2C000]; static u16 zahl[0x110000];     /* 704 KB: Arbeitsspeicher und Bild */
-u32 pruef_n, pruef_f, pruef_b, pruef_us;
+u32 pruef_n, pruef_f, pruef_b, pruef_us, pruef_uhr; int pruef_steht; void hw_stand(int zurueck);
 static void worte(u32 *d, const u32 *s, u32 n){ for (; n; n -= 8, d += 8, s += 8) { d[0]=s[0]; d[1]=s[1]; d[2]=s[2]; d[3]=s[3]; d[4]=s[4]; d[5]=s[5]; d[6]=s[6]; d[7]=s[7]; } }
 static int anders(const u32 *a, const u32 *b, u32 n){ for (; n; n -= 4, a += 4, b += 4) if ((a[0]^b[0]) | (a[1]^b[1]) | (a[2]^b[2]) | (a[3]^b[3])) return 1; return 0; }
 /* Fuehrt genau einen Block aus, und zwar den wirklich benutzten Code samt Verkettung: left = Blocklaenge, der naechste
@@ -939,10 +1068,11 @@ static void pruefe(u32 *c){
     if ((k != 1 && k != 4 && k != 32 && k != 512) || live == 255) {
         cpu.left = (s32)n; ((void (*)(u32 *))st_enter)(c); u32 g = n - (u32)cpu.left; icount += g; cpu.left = vor.left - (s32)g; return; }
     u32 uhr = plat_us(); if (k == 1) pruef_b++;
+    pruef_uhr = uhr; pruef_steht = 1; hw_stand(0);          /* sonst liest der zweite Durchgang einen anderen Zaehlerstand (Port 40h) */
     if (quer_n[lin] >= 8 && quer[lin] != quersumme(lin)) { static int g; if (g++ < 20) printf("VERALTET %04x:%04x\n", (unsigned)cs, (unsigned)ip); }
     worte(kopie, rw, 0x2C000);
     cpu.left = (s32)n; ((void (*)(u32 *))st_enter)(c); Cpu j = cpu; u32 getan = n - (u32)cpu.left;
-    worte(nach, rw, 0x2C000); worte(rw, kopie, 0x2C000); cpu = vor;
+    worte(nach, rw, 0x2C000); worte(rw, kopie, 0x2C000); cpu = vor; hw_stand(1);
     if (getan) cpu_run((s32)getan);
     Cpu q = cpu; u32 f1, f2; cpu = j; f1 = get_flags(); cpu = q; f2 = get_flags(); u32 mask = 0;
     live = live_at((u32)q.s[CS] * 16, q.ip, 2);      /* was der folgende Code noch lesen kann; der Schritt kann mehrere Bloecke umfassen */
@@ -954,23 +1084,23 @@ static void pruefe(u32 *c){
             for (u32 a = 0; a < 0x2C000; a++) if (nach[a] != rw[a]) { printf(" mem %05x %08x/%08x", (unsigned)a * 4, (unsigned)nach[a], (unsigned)rw[a]); break; }
             printf(" code"); for (int i = 0; i < 24; i++) printf(" %02x", ram[lin + i]); printf("\n"); }
     }
-    cpu.left = vor.left - (s32)getan; pruef_us += plat_us() - uhr;
+    cpu.left = vor.left - (s32)getan; pruef_steht = 0; pruef_us += plat_us() - uhr;
 }
 #endif
 
 /* Laeuft etwa n Befehle. Bloecke werden nie zerteilt: Reicht der Rest nicht fuer einen, endet die Scheibe frueher -
  * sonst entstuenden an jedem Scheibenende neue, ueberlappende Bloecke. */
 void jit_run(s32 n){
-    s32 left = n; if (!cp) leeren();
+    s32 left = n; if (!cp) leeren(); if (!cpu.rk[0]) rk_leeren();      /* dos_boot() loescht cpu */
     jit_patch = 0;
 #ifndef JIT_SOFORT
     static u32 zuletzt; int faellig = ar_h[0] != ar_t[0] || ar_h[1] != ar_t[1] || unverkettet > 32;
     if (vmode == 0x13 && !warm) { warm = 1; vormerken(1, cpu.s[CS], cpu.ip); abarbeiten(0); zuletzt = plat_us(); }
-    else if (faellig && plat_us() - zuletzt > (warm ? 4000 : WARTEN)) { unverkettet = 0; abarbeiten(1000); zuletzt = plat_us(); }
+    else if (faellig && plat_us() - zuletzt > (warm ? 4000 : ar_h[1] != ar_t[1] ? WARTEN : VERMUTEN)) { unverkettet = 0; abarbeiten(1000); zuletzt = plat_us(); }
 #endif
     while (left >= MAXI) {
         if (cpu.df) { cpu_run(1); left--; jit_patch = 0; if (cpu.halted || (cpu.iff && irq_deliverable())) break; continue; }
-        u32 *stelle = (u32 *)(uintptr_t)jit_patch; jit_patch = 0;
+        u32 stelle = jit_patch; jit_patch = 0;
         u32 cs = cpu.s[CS], lin = cs * 16 + cpu.ip;
 #ifdef JIT_SOFORT
         u32 leer = jit_leer, *c = suche(cs, cpu.ip); if (leer != jit_leer) stelle = 0;
@@ -985,7 +1115,14 @@ void jit_run(s32 n){
         }
 #endif
         if (!c) {
-            jit_einzeln++; cpu_run(1); left--;
+            jit_einzeln++;
+            if (ram[lin] == 0xCD) {          /* INT mit eingebauter Behandlung (0F FF n, IRET): alle drei Schritte auf einmal */
+                u32 k = ram[lin + 1], v = 0x100 + k * 8; if (k != 8 && ram[k * 4] + ram[k * 4 + 1] * 256u == v && ram[k * 4 + 2] + ram[k * 4 + 3] * 256u == 0xF000) {
+                    icount += 3; left -= 3; cpu.left = left; cpu.ip = (cpu.ip + 2) & 0xffff; cpu_int((int)k); cpu.ip = v + 3; native_call((int)k);
+                    if (cpu.ip == v + 3 && cpu.s[CS] == 0xF000 && !cpu.halted) { u32 b = cpu.sb[SS]; cpu.ip = rd16(b + rSP); set_seg(CS, rd16(b + (u16)(rSP + 2))); set_flags(rd16(b + (u16)(rSP + 4))); rSP += 6; }
+                    if (cpu.halted || (cpu.iff && irq_deliverable())) break;
+                    continue; } }
+            cpu_run(1); left--;
             if (cpu.halted || (cpu.iff && irq_deliverable())) break;
             continue;
         }
@@ -994,7 +1131,7 @@ void jit_run(s32 n){
             continue; }
 #endif
         /* Ein einzelnes Befehlswort: Ob der Befehlscache noch das alte hat, ist gleichgueltig, beide Wege sind richtig. */
-        if (stelle && kopf[lin] != 1) { *stelle = jenc(x0, (s32)((u8 *)c - (u8 *)stelle)); unverkettet++; }
+        if (stelle && kopf[lin] != 1) { verketten(stelle, c); unverkettet++; }
         cpu.left = left; ((void (*)(u32 *))st_enter)(c);
         if (cpu.left == left && !jit_patch) { if (tbl[cpu.s[CS] * 16 + cpu.ip] != (u32)(uintptr_t)st_plain) { cpu_run(1); left--; if (cpu.halted || (cpu.iff && irq_deliverable())) break; } }
         else { icount += left - cpu.left; left = cpu.left; }

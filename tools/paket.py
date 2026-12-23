@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""SD-Karten-Paket bauen: python3 -I tools/paket.py [--version 0.1.6] -> dist/breakfree-pocket-v<version>.zip
+"""SD-Karten-Paket bauen: python3 -I tools/paket.py [--version 0.2.0] -> dist/breakfree-pocket-v<version>.zip
 Enthaelt KEINE Spieldateien; der Nutzer legt brkfree.exe und brkfree.mlb selbst nach Assets/breakfree/common/."""
 import argparse, hashlib, io, json, os, struct, zipfile
 W = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -36,8 +36,8 @@ def j(o): return (json.dumps(o, indent=4) + "\n").encode()
 def lies(p): return open(p, "rb").read()
 
 def main():
-    a = argparse.ArgumentParser(); a.add_argument("--version", default="0.1.6"); a.add_argument("--datum", default="2026-12-23")
-    a.add_argument("--sdk", default=os.environ.get("OPENFPGA_SDK") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "openfpga-breakfree/openfpgaSDK")); a = a.parse_args()
+    a = argparse.ArgumentParser(); a.add_argument("--version", default="0.2.0"); a.add_argument("--datum", default="2026-12-23")
+    a.add_argument("--sdk", default=os.environ.get("OPENFPGA_SDK") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "openfpga-breakfree/openfpgaSDK-1.0.0")); a = a.parse_args()
     man = {z.split()[1][2:]: z.split()[0] for z in open(a.sdk + "/runtime/MANIFEST") if z.strip() and z[0] != "#"}
     rt = {}
     for n in ("os.bin", "loader.bin", "os20.rbf_r"):
@@ -45,6 +45,9 @@ def main():
     slot = lambda i, n, e, **k: dict({"id": i, "name": n, "required": False, "parameters": 0, "extensions": e, "deferload": True}, **k)
     slots = [{"id": 0, "name": "Game", "required": True, "parameters": 275, "extensions": ["json"]}, slot(1, "OS Binary", ["bin"]), slot(2, "OS Config", ["ini"]),
              slot(3, "Application", ["elf"]), slot(4, "BRKFREE.EXE", ["exe"]), slot(5, "BRKFREE.MLB", ["mlb"]),
+             # Das OS schreibt die Groesse der Sicherung fest an Platz 9 der Slot-Tabelle: Slot 10 muss der zehnte Eintrag sein, und alle
+             # davor muessen eine Datei haben. Id 8 und 9 sind fuer Sicherungen vergeben, deshalb 20.
+             slot(6, "Unused 1", ["ini"]), slot(7, "Unused 2", ["ini"]), slot(20, "Unused 3", ["ini"]),
              {"id": 10, "name": "High Scores", "required": False, "parameters": "0x84", "nonvolatile": True, "address": "0x20100000", "size_maximum": "0x40000", "extensions": ["sav"]}]
     bild, icon = bilder(); K = "Cores/%s/" % KERN; C = "Assets/%s/common/" % PLATT; d = {}
     M = {"magic": "APF_VER_1"}
@@ -60,7 +63,8 @@ def main():
         ((320, 240, 4, 3), (320, 200, 4, 3), (320, 224, 10, 7), (320, 256, 5, 4), (320, 288, 10, 9), (400, 300, 4, 3), (256, 240, 4, 3), (640, 480, 4, 3))])})
     d[K + "icon.bin"] = icon; d[K + "loader.bin"] = rt["loader.bin"]; d[K + "os20.rbf_r"] = rt["os20.rbf_r"]
     d["Assets/%s/%s/Breakfree.json" % (PLATT, KERN)] = j({"instance": dict(M, data_slots=[{"id": i, "filename": n} for i, n in
-        ((1, "os.bin"), (2, "breakfree.ini"), (3, "breakfree.elf"), (4, "brkfree.exe"), (5, "brkfree.mlb"), (10, "breakfree.sav"))])})
+        ((1, "os.bin"), (2, "breakfree.ini"), (3, "breakfree.elf"), (4, "brkfree.exe"), (5, "brkfree.mlb"), (6, "breakfree.ini"), (7, "breakfree.ini"), (20, "breakfree.ini"), (10, "breakfree.sav"))])})
+    assert [s["id"] for s in slots].index(10) == 9
     elf = lies(W + "/build/breakfree.elf"); assert elf[:5] == b"\x7fELF\x01" and struct.unpack_from("<H", elf, 18)[0] == 243
     d[C + "os.bin"] = rt["os.bin"]; d[C + "breakfree.elf"] = elf; d[C + "breakfree.ini"] = b"[os]\r\nGAME=BREAKFREE\r\nINSTANCE=BREAKFREE\r\nELF=breakfree.elf\r\n"
     d["Platforms/%s.json" % PLATT] = j({"platform": {"category": "Computer", "name": "BreakFree", "year": 1995, "manufacturer": "Software Storm"}})

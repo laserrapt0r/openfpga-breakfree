@@ -23,7 +23,8 @@ Controls
   Select   on-screen keyboard (opens by itself when the game asks for text:
            A = type, B = delete, Start = done)
 
-High scores are stored in Saves/.
+High scores are stored in Saves/ when you quit the core or switch the Pocket
+off. The game cannot save a running game; use Warp to Level instead.
 
 How it works: the core runs the original program on a small PC emulator
 written for this project (80186 to RISC-V translator, VGA, Sound Blaster,

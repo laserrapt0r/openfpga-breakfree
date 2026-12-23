@@ -14,11 +14,11 @@
 #define SAV_MAGIC 0x31534642u          /* "BFS1" */
 #define SAV_MAX 4000
 #ifndef SCHRITT
-#define SCHRITT 1200
+#define SCHRITT 3000
 #endif
 
 #ifdef JIT_PRUEF
-u32 plat_us(void){ return of_time_us() - pruef_us; }
+u32 plat_us(void){ extern u32 pruef_uhr; extern int pruef_steht; return pruef_steht ? pruef_uhr : of_time_us() - pruef_us; }
 #else
 u32 plat_us(void){ return of_time_us(); }
 #endif
@@ -70,10 +70,10 @@ static void present(void){
 /* --- Ton: rund 40 ms Vorrat --- */
 static int ring;
 static void sound(void){
-    int used = ring - of_audio_free(), want = 2000 - used; static s16 m[512], st[1024];
+    int used = ring - of_audio_free(), want = 2000 - used; static s16 m[512]; static u32 st[512];
     while (want >= 64) { int n = want > 512 ? 512 : want; hw_audio(m, n, 48000);
-        for (int i = 0; i < n; i++) st[2*i] = st[2*i+1] = m[i];
-        of_audio_write(st, n); want -= n; }
+        for (int i = 0; i < n; i++) st[i] = (u16)m[i] * 0x10001u;
+        of_audio_write((s16 *)(void *)st, n); want -= n; }
 }
 
 /* Einfarbiger Kasten x 60..259, y0..y1 auf dem Bild? So sehen Menue, Schwierigkeit und Eingabefelder aus. */
@@ -135,7 +135,7 @@ int main(void){
         hw_init();
         jit_reset();
         int r = dos_boot("BRKFREE.EXE", ""); if (r) plat_fatal("brkfree.exe could not be loaded (%d). Version 1.0 is required.", r);
-        u32 tp = plat_us(), ti = tp, tw = tp, tpal = tp, bn = bild_n; int neu = 0;
+        u32 tp = plat_us(), ti = tp, tw = tp, tn = tp, tpal = tp, bn = bild_n; int neu = 0;
 #ifdef STATISTIK
         u32 ts = tp, bilder = 0, alt = 0; u64 i0 = icount;
 #endif
@@ -155,11 +155,11 @@ int main(void){
 #endif
             }
 #endif
-            /* Kopiert wird, sobald das Spiel sein Bild fertig hat (1,5 ms kein Schreiben mehr), sonst alle 50 ms;
+            /* Kopiert wird, sobald das Spiel sein Bild fertig hat (1,5 ms kein Schreiben mehr), spaetestens 16,6 ms nach dem ersten;
                schreibt es laenger nicht blockweise (Menues, Vorspann) oder steht die Bildschirmtastatur, alle 16,6 ms. */
-            if (bild_n != bn) { bn = bild_n; tw = now; neu = 1; }
+            if (bild_n != bn) { bn = bild_n; tw = now; if (!neu) tn = now; neu = 1; }
             if (now - tp >= 16600) {
-                if (neu ? now - tw >= 1500 || now - tp >= 33200 : osk_an || now - tw >= 150000 || now - tp >= 50000) { tp = now; neu = 0; present(); }
+                if (neu ? now - tw >= 1500 || now - tn >= 16600 : osk_an || now - tw >= 150000 || now - tp >= 90000) { tp = now; neu = 0; present(); }
                 else if (dac_dirty && now - tpal >= 16600) { tpal = now; palette(); }
             }
 #ifdef RUCKEL      /* je geaendertem Bild: Abstand, neue Bloecke, Cacheleerungen, laengste Scheibe */

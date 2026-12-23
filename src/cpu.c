@@ -177,6 +177,7 @@ static int cond(int c){
     return r ^ (c & 1);
 }
 
+u32 rep_op(u32 a){ u32 n = rCX >> 1; string_op(a & 255, 2, (int)(a >> 8) - 1); return n; }
 void cpu_run(s32 n){
     u32 ip; const u8 *cs; u32 op, m, off, adr, a, b; int seg, rep;
     cpu.left = n; slice_len = n;

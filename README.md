@@ -11,7 +11,7 @@ you stand inside the maze and bounce the fireballs back yourself.
 The core runs the **unchanged original program** from your SD card on a small PC emulator written for this
 project. **No game data is part of this repository or of its releases** – you need your own copy of the game.
 
-> **Status:** runs on a real Pocket (last tested there with version 0.1.5). All 72 levels were also started and
+> **Status:** runs on a real Pocket (last tested there with version 0.2.0). All 72 levels were also started and
 > played briefly in a simulator; the most demanding one (Terbium) runs slightly below full speed there.
 
 ## Installation
@@ -50,11 +50,13 @@ Only version 1.0/1.0a works. The later shareware version 1.2 needs a DOS extende
 | Select | On-screen keyboard |
 
 The on-screen keyboard opens by itself when the game asks for text (level name for the warp, name for the high
-scores): A types, B deletes, Start confirms. High scores are kept in the Pocket's `Saves` folder.
+scores): A types, B deletes, Start confirms. High scores are kept in the Pocket's `Saves` folder; the Pocket
+writes them when you quit the core or switch the Pocket off. The game itself cannot save a running game: note the level
+name and use *Warp to Level*.
 
 ## How it works
 
-The core is an app for [openfpgaOS](https://github.com/openfpgaOS), which provides a 100 MHz RISC-V CPU, video and
+The core is an app for [openfpgaOS](https://github.com/openfpgaOS), which provides a 95 MHz RISC-V CPU, video and
 audio on the Pocket's FPGA. On top of it, this project emulates what the game needs of a PC:
 
 - 80186 CPU: an interpreter, and a translator that turns x86 code into RISC-V code block by block
@@ -71,7 +73,7 @@ You need Docker, Git, a shell and Python 3. From the repository root:
 ```sh
 tools/setup.sh                      # once: fetches the openfpgaOS SDK, builds the compiler image
 tools/pocket.sh                     # build/breakfree.elf
-python3 -I tools/paket.py           # dist/breakfree-pocket-v0.1.6.zip
+python3 -I tools/paket.py           # dist/breakfree-pocket-v0.2.0.zip
 tools/deploy.sh <SD card> <game folder>   # copies the package and your game files to the card
 ```
 

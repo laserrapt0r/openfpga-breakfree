@@ -22,6 +22,7 @@ typedef struct {
     u32 iff, df, tf;
     s32 left;                           /* Restbefehle der laufenden Scheibe */
     u32 halted;
+    u32 rk[256];                        /* Uebersetzer: Rueckkehrstellen zu SP, s. ruf() in jit.c */
 } Cpu;
 
 extern Cpu cpu;
@@ -55,6 +56,7 @@ u32  get_flags(void);
 void set_flags(u32 f);
 void cpu_int(int n);
 void cpu_run(s32 n);
+u32  rep_op(u32 a);                     /* REP MOVS/STOS: Befehl | (Segment + 1) << 8; Rueckgabe: zusaetzlich angerechnete Befehle */
 
 /* hw.c */
 void hw_init(void);
