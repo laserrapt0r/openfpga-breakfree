@@ -36,8 +36,8 @@ braucht eine eigene Kopie des Spiels.
 
 3. *BreakFree* in der Core-Liste des Pocket starten. Es steht in der Gruppe *Computer*.
 
-Nur Version 1.0/1.0a funktioniert. Die spätere Shareware-Version 1.2 braucht einen DOS-Extender (`RTM.EXE`) und läuft
-nicht.
+Nur Version 1.0/1.0a funktioniert. Version 1.2 (Shareware und Vollversion) wird nicht unterstützt: Sie braucht einen
+DOS-Extender (`RTM.EXE`).
 
 ## Steuerung
 

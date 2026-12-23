@@ -35,7 +35,8 @@ project. **No game data is part of this repository or of its releases** – you 
 
 3. Start *BreakFree* from the Pocket's core list. You find it in the group *Computer*.
 
-Only version 1.0/1.0a works. The later shareware version 1.2 needs a DOS extender (`RTM.EXE`) and does not run.
+Only version 1.0/1.0a works. Version 1.2 (shareware and full version) is not supported: it needs a DOS
+extender (`RTM.EXE`).
 
 ## Controls
 
