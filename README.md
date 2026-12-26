@@ -13,7 +13,8 @@ project. **No game data is part of this repository or of its releases** – you 
 
 > **Status:** runs on a real Pocket; version 0.2.0 was the last one confirmed there. Version 0.3.8 has so far been measured
 > in a simulator only: in all 72 levels, about 24 seconds each, it kept up with the game's clock. Its new screen refresh
-> rate of 54.6 Hz has not been confirmed on a Pocket or Dock yet.
+> rate of 54.6 Hz has not been confirmed on a Pocket yet. It applies in handheld use only: the Dock always runs at
+> 60 Hz, where about 30 % of the pictures stay on screen one refresh longer than the others.
 
 ## Installation
 

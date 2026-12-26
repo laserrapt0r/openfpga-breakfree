@@ -14,7 +14,8 @@ braucht eine eigene Kopie des Spiels.
 
 > **Stand:** Läuft auf einem echten Pocket; zuletzt wurde dort Version 0.2.0 bestätigt. Version 0.3.8 ist bisher nur im
 > Simulator gemessen: In allen 72 Leveln, je rund 24 Sekunden, hielt sie mit dem Spieltakt Schritt. Die neue Bildfrequenz
-> von 54,6 Hz ist auf Pocket und Dock noch nicht bestätigt.
+> von 54,6 Hz ist am Pocket noch nicht bestätigt. Sie gilt nur in der Hand: Das Dock läuft immer mit 60 Hz, dort stehen
+> rund 30 % der Bilder einen Bildwechsel länger als die übrigen.
 
 ## Installation
 

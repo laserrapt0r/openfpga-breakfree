@@ -17,7 +17,8 @@ Not yet confirmed on a real Pocket or Dock.
 Not yet confirmed on a real Pocket or Dock.
 
 - The screen now runs at 54.6 Hz instead of 60 Hz. The game draws a picture every 54.9 ms, which is exactly three refreshes, so
-  every picture stays on screen for the same time. At 60 Hz about 30 % of the pictures stayed one refresh longer than the others
+  every picture stays on screen for the same time. At 60 Hz about 30 % of the pictures stayed one refresh longer than the others.
+  This applies in handheld use only: openfpgaOS always runs the Dock at 60 Hz
 - Terbium, the heaviest level, needs about 4 % less computing time per picture in the simulator
 - New random test for whole programs. It checks the translator exactly as it is shipped
 

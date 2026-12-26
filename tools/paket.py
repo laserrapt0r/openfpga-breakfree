@@ -51,7 +51,7 @@ def main():
              {"id": 10, "name": "High Scores", "required": False, "parameters": "0x84", "nonvolatile": True, "address": "0x20100000", "size_maximum": "0x40000", "extensions": ["sav"]}]
     bild, icon = bilder(); K = "Cores/%s/" % KERN; C = "Assets/%s/common/" % PLATT; d = {}
     M = {"magic": "APF_VER_1"}
-    d[K + "core.json"] = j({"core": dict(M, metadata={"platform_ids": [PLATT], "shortname": KURZ, "description": "First-person 3D breakout for DOS (1995). Needs your game files.", "author": AUTOR, "url": URL, "version": a.version, "date_release": a.datum},
+    d[K + "core.json"] = j({"core": dict(M, metadata={"platform_ids": [PLATT], "shortname": KURZ, "description": "BreakFree (DOS, 1995) on openfpgaOS. Bring your own game files.", "author": AUTOR, "url": URL, "version": a.version, "date_release": a.datum},
         framework={"target_product": "Analogue Pocket", "version_required": "2.2", "sleep_supported": False, "dock": {"supported": True, "analog_output": False}, "hardware": {"link_port": True, "cartridge_adapter": 0}},
         cores=[{"name": "os20", "id": 0, "filename": "os20.rbf_r", "chip32_vm": "loader.bin"}])})
     d[K + "data.json"] = j({"data": dict(M, data_slots=slots)})
