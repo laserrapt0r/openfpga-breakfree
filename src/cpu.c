@@ -19,7 +19,7 @@ u32 get_flags(void){
     f |= cpu.af & 0x10;
     if (!cpu.zsp) f |= 0x40;
     if (cpu.zsp < 0) f |= 0x80;
-    f |= cpu.tf << 8 | cpu.iff << 9 | cpu.df << 10;
+    f |= cpu.it | cpu.df << 10;
     f |= (cpu.of >> 4) & 0x800;
     return f;
 }
@@ -30,7 +30,7 @@ static void set_arith(u32 f){
 }
 void set_flags(u32 f){
     set_arith(f);
-    cpu.tf = f >> 8 & 1; cpu.iff = f >> 9 & 1; cpu.df = f >> 10 & 1;
+    cpu.it = f & 0x300; cpu.df = f >> 10 & 1;
     cpu.of = (f & 0x800) << 4;
 }
 static inline u32 r16(u32 a){
@@ -118,16 +118,27 @@ static void bad(u32 op){
 }
 
 u32 bild_n;
+u32 bild_b;
+/* Wie memcpy(), aber 32 Byte je Durchlauf, sobald Quelle und Ziel gleich ausgerichtet sind */
+static void kopiere(u8 *d, const u8 *s, u32 n){
+    if (n >= 48 && !(((uintptr_t)d ^ (uintptr_t)s) & 3)) {
+        while ((uintptr_t)d & 3) { *d++ = *s++; n--; }
+        u32 *D = (u32 *)(void *)d; const u32 *S = (const u32 *)(const void *)s;
+        for (; n >= 32; n -= 32, D += 8, S += 8) { u32 a = S[0], b = S[1], c = S[2], e = S[3], f = S[4], g = S[5], h = S[6], i = S[7]; D[0] = a; D[1] = b; D[2] = c; D[3] = e; D[4] = f; D[5] = g; D[6] = h; D[7] = i; }
+        d = (u8 *)D; s = (const u8 *)S; }
+    memcpy(d, s, n);
+}
 static void string_op(u32 op, int rep, int seg){
     u32 n = rep ? rCX : 1; int w = op & 1; int st = cpu.df ? -(1 << w) : (1 << w);
     u32 sb = cpu.sb[seg >= 0 ? seg : DS], db = cpu.sb[ES];
     if (!n) return;
     if (db + rDI >= 0xA0000 && op >= 0xA4 && op <= 0xAB) bild_n++;
+    if (db + rDI >= 0xA0000 && op >= 0xA4 && op <= 0xAB) bild_b += n << w;
     switch (op) {
     case 0xA4: case 0xA5: {
         u32 b = n << w, s = sb + rSI, d = db + rDI;
         if (st > 0 && rSI + b <= 0x10000 && rDI + b <= 0x10000 && (d + b <= s || s + b <= d)) {
-            memcpy(ram + d, ram + s, b); rSI += b; rDI += b;
+            kopiere(ram + d, ram + s, b); rSI += b; rDI += b;
         } else for (u32 i = n; i--; ) {
             if (w) w16(db + rDI, r16(sb + rSI)); else ram[db + rDI] = ram[sb + rSI];
             rSI += st; rDI += st;

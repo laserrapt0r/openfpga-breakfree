@@ -12,8 +12,9 @@ Der Core führt das **unveränderte Originalprogramm** von der SD-Karte auf eine
 dieses Projekt geschrieben wurde. **Weder dieses Repository noch die Veröffentlichungen enthalten Spieldaten** – man
 braucht eine eigene Kopie des Spiels.
 
-> **Stand:** Läuft auf einem echten Pocket (dort zuletzt Version 0.2.0 getestet). Alle 72 Level wurden außerdem im Simulator kurz angespielt;
-> das aufwendigste (Terbium) läuft dort etwas unter vollem Tempo.
+> **Stand:** Läuft auf einem echten Pocket; zuletzt wurde dort Version 0.2.0 bestätigt. Version 0.3.8 ist bisher nur im
+> Simulator gemessen: In allen 72 Leveln, je rund 24 Sekunden, hielt sie mit dem Spieltakt Schritt. Die neue Bildfrequenz
+> von 54,6 Hz ist auf Pocket und Dock noch nicht bestätigt.
 
 ## Installation
 
@@ -76,7 +77,7 @@ Nötig sind Docker, Git, eine Shell und Python 3. Im Hauptverzeichnis des Reposi
 ```sh
 tools/setup.sh                      # einmalig: holt das openfpgaOS-SDK, baut das Compiler-Image
 tools/pocket.sh                     # build/breakfree.elf
-python3 -I tools/paket.py           # dist/breakfree-pocket-v0.2.0.zip
+python3 -I tools/paket.py           # dist/breakfree-pocket-v0.3.8.zip
 tools/deploy.sh <SD-Karte> <Spielordner>   # kopiert Paket und eigene Spieldateien auf die Karte
 ```
 

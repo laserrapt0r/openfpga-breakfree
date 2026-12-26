@@ -19,7 +19,8 @@ typedef struct {
     u32 cf;                             /* 0/1 */
     u32 of;                             /* Bit 15 */
     u32 af;                             /* Bit 4 */
-    u32 iff, df, tf;
+    union { u32 it; struct { u32 it_:8, tf:1, iff:1; }; };      /* TF und IF gleich an ihrer Stelle im Flagregister */
+    u32 df;
     s32 left;                           /* Restbefehle der laufenden Scheibe */
     u32 halted;
     u32 rk[256];                        /* Uebersetzer: Rueckkehrstellen zu SP, s. ruf() in jit.c */
@@ -29,8 +30,10 @@ extern Cpu cpu;
 extern u8 ram[0x110000];
 extern u64 icount;                      /* Befehle bis zum Beginn der Scheibe */
 extern s32 slice_len;
+typedef struct { u32 reload, cnt; int mode, rw, hi, latched; u32 latch; } Pit;      /* Zeitgeber; der Uebersetzer liest den festgehaltenen Stand selbst */
+extern Pit pit[3];
 extern u32 irr, imr;                    /* Interruptcontroller: angemeldet, gesperrt */
-extern u32 bild_n;                      /* zaehlt Zeichenkettenbefehle, die in den Bildspeicher schreiben */
+extern u32 bild_n, bild_b;              /* zaehlt Zeichenkettenbefehle, die in den Bildspeicher schreiben, und ihre Byte */
 
 #define rAX cpu.r.w[AX]
 #define rBX cpu.r.w[BX]
@@ -64,6 +67,7 @@ void hw_poll(void);                     /* Zeitgeber/SB nachfuehren, IRQs auslie
 u32  io_in(u32 port, int w);
 void io_out(u32 port, u32 v, int w);
 void hw_key(int scancode, int down);    /* Set-1-Scancode, 0x100 = E0-Vorsatz */
+extern u32 hw_taste_us;
 void hw_mouse(int dx, int dy, int buttons);
 void hw_audio(s16 *out, int n, int rate); /* mono */
 void pc_step(s32 insns);
@@ -73,6 +77,8 @@ void bios_setmode(int m);
 int  mouse_int33(void);
 int  bios_key(int remove);              /* -1 = leer */
 int  irq_deliverable(void);
+u32  hw_frei_us(void);                  /* so lange kommt sicher keine Unterbrechung; 0 = es steht schon etwas an */
+extern u32 tasten_leer;
 
 /* dos.c */
 int  dos_boot(const char *exe, const char *tail);   /* 0 = ok */

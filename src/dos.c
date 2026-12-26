@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* dos.c - BIOS-/DOS-Dienste, so weit ein Real-Mode-Spiel sie braucht. Selbst geschrieben, kein DOS-/BIOS-Code. */
 #include "pc.h"
+#include "jit.h"
 #include <string.h>
 int dos_exited, dos_exitcode;
 VFile vfiles[16];
@@ -44,6 +45,7 @@ static void getstr(char *d, int n, u32 a){ int i = 0; while (i < n - 1 && ram[a]
 
 /* --- BIOS-Tastaturpuffer in 40:1E --- */
 static void bkey_put(u32 k){ u32 h = rd16(0x41C), n = h + 2; if (n >= 0x3E) n = 0x1E; if (n == rd16(0x41A)) return; wr16(0x400 + h, k); wr16(0x41C, n); }
+u32 tasten_leer;                         /* vergebliche Tastaturabfragen: Daran erkennt main.c, dass ein Menue nur wartet */
 int bios_key(int rm){ u32 t = rd16(0x41A); if (t == rd16(0x41C)) return -1; u32 k = rd16(0x400 + t); if (rm) { t += 2; if (t >= 0x3E) t = 0x1E; wr16(0x41A, t); } return k; }
 static const char kn[] = "\0\0331234567890-=\010\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
 static const char ks[] = "\0\033!@#$%^&*()_+\010\0QWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
@@ -101,7 +103,7 @@ static void int21(void){
     case 0x06: if (rDL != 0xff) { plat_log("%c", rDL); break; } i = bios_key(1); if (i < 0) { rAL = 0; ret_flag(0x40, 1); } else { rAL = (u8)i; ret_flag(0x40, 0); } break;
     case 0x01: case 0x07: case 0x08: i = bios_key(1); if (i < 0) { retry(); return; } rAL = (u8)i; if (!rAL) bkey_put(i >> 8); break;
     case 0x09: a = cpu.sb[DS] + rDX; for (i = 0; i < 2000 && ram[a] != '$'; i++) plat_log("%c", ram[a++]); break;
-    case 0x0B: rAL = bios_key(0) < 0 ? 0 : 0xff; break;
+    case 0x0B: rAL = bios_key(0) < 0 ? 0 : 0xff; if (!rAL) tasten_leer++; break;
     case 0x0C: while (bios_key(1) >= 0) {} rAL = 0; break;
     case 0x0D: break;
     case 0x0E: rAL = 3; break;
@@ -205,6 +207,9 @@ int dos_boot(const char *exe, const char *tail){
     if (hdr + img > f->len || img > n * 16) return -2;
     memcpy(ram + load * 16, d + hdr, img);
     for (u32 i = 0, r = H(24); i < H(6); i++, r += 4) { u32 a = load * 16 + H(r+2) * 16 + H(r); wr16(a, rd16(a) + load); }
+#if defined __riscv && !defined OHNE_JIT
+    for (u32 i = 0, r = H(24); i < H(6); i++, r += 4) { u32 a = load * 16 + H(r+2) * 16 + H(r); if (a >= load * 16 + 2) jit_ziel(rd16(a), rd16(a - 2)); }      /* was der Lader anpasst, sind Segmente: davor steht der Versatz */
+#endif
     memset(fh, 0, sizeof fh); for (int i = 0; i < 5; i++) fh[i].open = fh[i].dev = 1;
     dta_seg = psp; dta_off = 0x80;
     set_seg(DS, psp); set_seg(ES, psp); set_seg(SS, load + H(14)); rSP = (u16)H(16); set_seg(CS, load + H(22)); cpu.ip = H(20);

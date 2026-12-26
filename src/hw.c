@@ -18,13 +18,13 @@ int irq_deliverable(void){
 static void raise_irq(int n){ irr |= 1u << n; }
 
 /* --- PIT --- */
-typedef struct { u32 reload, cnt; int mode, rw, hi, latched; u32 latch; } Pit;
-static Pit pit[3]; static u32 backlog; static u8 port61;
+Pit pit[3]; static u32 zaehlen(void); static u32 backlog; static u8 port61;
 static u32 reload_of(Pit *p){ return p->reload ? p->reload : 65536; }
 
 /* --- Tastatur --- */
 static u8 kq[64]; static u32 kq_h, kq_t; static u8 kb_data; static u32 kb_us;
-void hw_key(int sc, int down){
+u32 hw_taste_us;                             /* letzter Tastendruck */
+void hw_key(int sc, int down){ hw_taste_us = plat_us();
     if (kq_h - kq_t > 60) return;
     if (sc & 0x100) kq[kq_h++ & 63] = 0xE0;
     kq[kq_h++ & 63] = (u8)((sc & 0x7f) | (down ? 0 : 0x80));
@@ -107,7 +107,7 @@ u32 io_in(u32 p, int w){
     switch (p) {
     case 0x20: return irr;  case 0x21: return imr;
     case 0x40: case 0x41: case 0x42: { Pit *t = &pit[p & 3]; u32 v;
-        if (!t->latched) { hw_poll(); v = t->mode == 3 ? (t->cnt & ~1u) : t->cnt; } else v = t->latch;
+        if (!t->latched) { zaehlen(); v = t->mode == 3 ? (t->cnt & ~1u) : t->cnt; } else v = t->latch;
         if (t->rw == 1) { t->latched = 0; return v & 0xff; }
         if (t->rw == 2) { t->latched = 0; return v >> 8 & 0xff; }
         t->hi ^= 1; if (t->hi) return v & 0xff; t->latched = 0; return v >> 8 & 0xff; }
@@ -146,12 +146,12 @@ void io_out(u32 p, u32 v, int w){
     case 0x21: imr = v; return;
     case 0xA0: case 0xA1: return;
     case 0x43: { if (v >> 6 == 3) return; Pit *t = &pit[v >> 6];
-        if (!(v >> 4 & 3)) { hw_poll(); t->latch = t->mode == 3 ? (t->cnt & ~1u) : t->cnt; t->latched = 1; t->hi = 0; return; }
+        if (!(v >> 4 & 3)) { zaehlen(); t->latch = t->mode == 3 ? (t->cnt & ~1u) : t->cnt; t->latched = 1; t->hi = 0; return; }
         t->rw = v >> 4 & 3; t->mode = v >> 1 & 3; t->hi = 0; t->latched = 0; return; }
     case 0x40: case 0x41: case 0x42: { Pit *t = &pit[p & 3];
         if (t->rw == 1) t->reload = v; else if (t->rw == 2) t->reload = v << 8;
         else { t->hi ^= 1; if (t->hi) { t->reload = (t->reload & 0xff00) | v; return; } t->reload = (t->reload & 0xff) | v << 8; }
-        hw_poll(); t->cnt = reload_of(t); return; }
+        zaehlen(); t->cnt = reload_of(t); return; }
     case 0x61: port61 = (u8)v; return;
     case 0x02: dma_ff ^= 1; dma_addr = dma_ff ? (dma_addr & 0xff00) | v : (dma_addr & 0xff) | v << 8; return;
     case 0x03: dma_ff ^= 1; dma_cnt = dma_ff ? (dma_cnt & 0xff00) | v : (dma_cnt & 0xff) | v << 8; return;
@@ -193,7 +193,7 @@ void bios_setmode(int m){
     plat_log("Bildmodus %02x\n", vmode);
 }
 
-void hw_poll(void){
+static u32 zaehlen(void){                    /* Zaehler auf den Stand der Uhr bringen */
     u32 now = plat_us(), du = now - last_us; last_us = now;
     u32 t; if (du < 3400) { u32 f = (u32)pit_frac + du * 1251142u; t = f >> 20; pit_frac = f & 0xfffff; }      /* passt in 32 Bit */
     else { pit_frac += (u64)du * 1251142u; t = (u32)(pit_frac >> 20); pit_frac &= 0xfffff; }
@@ -202,10 +202,18 @@ void hw_poll(void){
         if (t < p->cnt) p->cnt -= t;
         else { u32 over = t - p->cnt, k = 1 + over / rl; p->cnt = rl - over % rl; if (!i) { backlog += k; if (backlog > 3) backlog = 3; } }
     }
+    return now;
+}
+void hw_poll(void){
+    u32 now = zaehlen();
     if (backlog && !((irr | isr) & 1)) { backlog--; raise_irq(0); }
     if (kq_h != kq_t && !((irr | isr) & 2) && now - kb_us > 2000) { kb_data = kq[kq_t++ & 63]; kb_us = now; raise_irq(1); }
     if (sbp.on && now - sbp.t0 >= sbp.dur) { sbp.on = 0; raise_irq(7); if (sbp.autoi) sb_start(sbp.len, 1); }
 }
+
+u32 hw_frei_us(void){
+    if (!cpu.iff || (irr & ~imr) || isr || backlog || kq_h != kq_t) return 0; u32 now = plat_us(), weg = now - last_us, f = pit[0].cnt * 53u / 64; f = f > weg ? f - weg : 0;
+    if (sbp.on) { u32 d = now - sbp.t0; d = d < sbp.dur ? sbp.dur - d : 0; if (d < f) f = d; } return f; }
 
 #ifdef JIT_PRUEF      /* der Vergleich fuehrt jeden Block zweimal aus: Zeitgeber, Tastatur und Unterbrechungen dazwischen zuruecksetzen */
 void hw_stand(int zurueck){

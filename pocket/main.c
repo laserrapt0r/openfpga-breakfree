@@ -16,6 +16,12 @@
 #ifndef SCHRITT
 #define SCHRITT 3000
 #endif
+#ifndef SCHRITT_MAX
+#define SCHRITT_MAX 9000
+#endif
+#ifndef PAUSE_AB
+#define PAUSE_AB 7500                        /* us bis zur naechsten Unterbrechung, ab denen in einer Wartezeit uebersetzt wird */
+#endif
 
 #ifdef JIT_PRUEF
 u32 plat_us(void){ extern u32 pruef_uhr; extern int pruef_steht; return pruef_steht ? pruef_uhr : of_time_us() - pruef_us; }
@@ -59,12 +65,48 @@ static void load_scores(void){
 
 /* --- Bild --- */
 static void palette(void){ if (dac_dirty) { dac_dirty = 0; of_video_palette_vga6(dac, 256); } }
-static void present(void){
+static void kopieren(u32 *d, const u32 *q, u32 n){      /* 32 Byte je Durchlauf, spuerbar schneller als memcpy() */
+    for (const u32 *e = q + n / 4; q < e; q += 8, d += 8) { u32 a = q[0], b = q[1], c = q[2], f = q[3], g = q[4], h = q[5], i = q[6], j = q[7]; d[0] = a; d[1] = b; d[2] = c; d[3] = f; d[4] = g; d[5] = h; d[6] = i; d[7] = j; } }
+/* Gleichmaessiger Bildwechsel: Das Spiel beginnt jedes Bild mit dem Uhrtakt (54,925 ms), fertig wird es je nach Szene frueher oder spaeter. Bei
+ * 60 Hz passt der Uhrtakt nicht in ganze Bildwechsel, ein Bild stuende mal drei, mal vier davon. 577 Zeilen ergeben 54,6 Hz, also genau drei.
+ * Im Level wird ein fertiges Bild darum sofort kopiert, aber erst beim dritten Wechsel nach dem vorigen gezeigt. War VORRAT Bilder lang ein ganzer
+ * Wechsel uebrig, wird einmal nur bis zum zweiten gewartet; das baut die Verzoegerung nach einer schweren Szene wieder ab. Ausgelassen wird
+ * nichts: Kommt das naechste Bild vorher, wird dieses sofort gezeigt. Zaehlt das System keine Bildwechsel, gilt die Uhr und hoechstens HALTEN. */
+#ifndef BILDZEILEN
+#define BILDZEILEN 577                       /* 0 = Bildfrequenz dem System ueberlassen */
+#endif
+#ifndef VORRAT
+#define VORRAT 40
+#endif
+#ifndef VORSPRUNG
+#define VORSPRUNG 0                          /* so viele Bildwechsel bleiben dauerhaft uebrig: 1 = noch gleichmaessiger, dafuer im Mittel rund 5 ms spaeter */
+#endif
+#ifndef HALTEN
+#define HALTEN 20000
+#endif
+static int offen; static u32 offen_ab, offen_bei, gezeigt, gezeigt_bei;
+#ifdef BILDTEST                              /* der Simulator kennt keine Bildwechsel */
+static u32 wechsel(void){ return plat_us() / 18313; }
+#else
+static u32 wechsel(void){ of_video_timing_t z = {0}; if (BILDZEILEN) of_video_get_timing(&z); return z.vblank_count; }
+#endif
+static void zeigen(u32 t){ of_video_flip(); offen = 0; gezeigt = t; gezeigt_bei = wechsel(); }
+static void zeigen_wenn_dran(u32 t){ if (offen && ((offen_bei && (s32)(wechsel() - offen_bei) >= 0) || (s32)(t - offen_ab) >= 0)) zeigen(offen_bei ? t : offen_ab); }
+static void present(int gross){
+    if (offen) zeigen(plat_us());
+    if (dac_dirty) gross = 0;                /* neue Farben gelten sofort, also auch das Bild dazu */
     palette();
     u8 *s = of_video_surface();
-    if (vmode == 0x13) memcpy(s, ram + 0xA0000, 64000); else memset(s, 0, 64000);
-    if (osk_an) osk_malen(s);
-    of_video_flip();
+    if (vmode == 0x13) kopieren((u32 *)(void *)s, (const u32 *)(const void *)(ram + 0xA0000), 64000); else memset(s, 0, 64000);
+    if (osk_an) { osk_malen(s); gross = 0; }
+    if (!gross) { of_video_flip(); return; }
+    u32 t = plat_us(), b = wechsel();
+    if (b) {
+        static int frueh; u32 n = 3; if (b - gezeigt_bei >= n) { frueh = 0; zeigen(t); return; }
+        if (gezeigt_bei + n - b <= VORSPRUNG) frueh = 0; else if (++frueh >= VORRAT) { frueh = 0; n = 2; }
+        offen = 1; offen_bei = gezeigt_bei + n; offen_ab = t + 60000; zeigen_wenn_dran(t); return; }
+    s32 w = (s32)(gezeigt + 54725 - t); offen_bei = 0;
+    if (w > 0) { offen = 1; offen_ab = t + (u32)(w < HALTEN ? w : HALTEN); } else zeigen(t);
 }
 
 /* --- Ton: rund 40 ms Vorrat --- */
@@ -121,6 +163,32 @@ static void testtasten(void){
 }
 #endif
 
+/* --- Strom sparen: Wartet das Spiel nur, schlaeft der Prozessor (wfi), bis ihn der Zeitgeber nach einer Millisekunde weckt. Der Zeitgeber laeuft nur
+   waehrenddessen. Von der Karte wird im Spiel nie nebenher gelesen; waere das so, duerfte er nicht zwischendurch angehalten werden, s. docs/ENTWICKLUNG.md --- */
+static u32 schlaf_us;
+static void wecker(void){}
+static void schlafen(void){
+    static int verschlafen; if (verschlafen > 2) return; u32 t = plat_us();
+#ifdef LEVELTEST                            /* der Simulator kann nicht schlafen: gleich lang warten */
+    while (plat_us() - t < 1010) {}
+#else
+    of_timer_set_callback(wecker, 1000); __asm__ volatile("wfi" ::: "memory"); of_timer_stop();
+#endif
+    t = plat_us() - t; schlaf_us += t; if (t > 3000) verschlafen++; }      /* kaeme das Wecken zu spaet: kuenftig wieder wach warten */
+static u32 fnv(u32 a, u32 e){ u32 h = 2166136261u; for (; a < e; a++) h = (h ^ ram[a]) * 16777619u; return h; }
+/* Steht das Spiel in der Schleife, in der es nach jedem Bild auf den naechsten Uhrtakt wartet, und ist der noch nicht da? */
+static int wartet_auf_takt(void){
+    static u32 warte_wo;
+    u32 l = cpu.sb[CS] + cpu.ip; if (l != warte_wo) { if (warte_wo || l >= 0x9F000 || ram[l] != 0x8B || ram[l + 1] != 0x16 || fnv(l, l + 25) != 0xA0DFD4C8u) return 0; warte_wo = l; }
+    u32 t = cpu.sb[DS] + 0x5AED, b = cpu.sb[SS] + rBP - 0x18; return (rd16(t) | rd16(t + 2) << 16) - (rd16(b) | rd16(b + 2) << 16) > 0x80000000u; }
+/* Im Level wartet das Spiel auf den Uhrtakt; in Menues fragt es pausenlos die Tastatur ab (im Level hoechstens einmal je Bild), ohne etwas zu zeichnen */
+static int ruht(void){
+    static u32 leer, bild, runden; u32 l = tasten_leer - leer; leer = tasten_leer; if (wartet_auf_takt()) { runden = 0; return 2; }
+    if (l >= 4 && bild == bild_n) runden++; else runden = 0; bild = bild_n; return runden > 3; }
+
+/* Befehle bis zum naechsten Blick auf Uhr und Geraete: laenger nur, wenn bis dahin keine Unterbrechung faellig wird (gerechnet mit 12 Befehlen je us, im Level sind es rund 16) */
+static s32 scheibe(void){ u32 f = hw_frei_us(); return f >= SCHRITT_MAX / 12 ? SCHRITT_MAX : f > SCHRITT / 12 ? (s32)f * 12 : SCHRITT; }
+
 int main(void){
     of_audio_init();
     if (!load("brkfree.exe") || !load("brkfree.mlb")) {
@@ -130,17 +198,22 @@ int main(void){
     load_scores();
     of_video_mode_t m = { .width = 320, .height = 200, .stride = 320, .color_mode = OF_VIDEO_MODE_8BIT };
     of_video_init(); of_video_set_mode(&m); of_video_set_display_mode(OF_DISPLAY_FRAMEBUFFER);
+    if (BILDZEILEN) of_video_set_refresh_vtotal(BILDZEILEN);
     ring = of_audio_free();
     for (;;) {
         hw_init();
         jit_reset();
         int r = dos_boot("BRKFREE.EXE", ""); if (r) plat_fatal("brkfree.exe could not be loaded (%d). Version 1.0 is required.", r);
-        u32 tp = plat_us(), ti = tp, tw = tp, tn = tp, tpal = tp, bn = bild_n; int neu = 0;
+        u32 tp = plat_us(), ti = tp, tw = tp, tn = tp, tk = tp, tg = tp, tpal = tp, bn = bild_n, bb = bild_b; int neu = 0;
 #ifdef STATISTIK
         u32 ts = tp, bilder = 0, alt = 0; u64 i0 = icount;
 #endif
         while (!dos_exited) {
-            pc_step(SCHRITT);
+            static int ruhe; pc_step(ruhe == 2 ? 400 : scheibe()); ruhe = ruht(); if (ruhe == 2) jit_takt = plat_us();
+            /* Menues fragen die Tasten nur ab, wenn sie an die Reihe kommen: gleich nach einem Tastendruck nichts vorarbeiten */
+            /* PAUSE_AB: Ein einzelnes Stueck kann 7 ms dauern, und der Uhrtakt soll nicht darauf warten muessen */
+            u32 frei = ruhe && !neu && (ruhe == 2 || plat_us() - hw_taste_us > 300000) ? hw_frei_us() : 0;
+            if (ruhe && !(frei >= PAUSE_AB && jit_pause(frei >= PAUSE_AB + 1500 ? 1500 : frei - PAUSE_AB + 1)) && hw_frei_us() >= 1200) schlafen();
             u32 now = plat_us();
             if (now - ti >= 4000) { ti = now; keys(); sound();
 #ifdef LEVELTEST
@@ -157,9 +230,12 @@ int main(void){
 #endif
             /* Kopiert wird, sobald das Spiel sein Bild fertig hat (1,5 ms kein Schreiben mehr), spaetestens 16,6 ms nach dem ersten;
                schreibt es laenger nicht blockweise (Menues, Vorspann) oder steht die Bildschirmtastatur, alle 16,6 ms. */
-            if (bild_n != bn) { bn = bild_n; tw = now; if (!neu) tn = now; neu = 1; }
-            if (now - tp >= 16600) {
-                if (neu ? now - tw >= 1500 || now - tn >= 16600 : osk_an || now - tw >= 150000 || now - tp >= 90000) { tp = now; neu = 0; present(); }
+            zeigen_wenn_dran(now);
+            if (bild_n != bn) { bn = bild_n; if (!neu) tk = now; if (!neu || now - tw >= 5000) tn = now; tw = now; neu = 1; if (bild_b - bb >= 20000) tg = now; }
+            /* Im Level kommen Anzeigen (Zeit, Punkte) kurz vor dem naechsten Bild: Fuer sie allein lohnt keine ganze Kopie, sie warten hoechstens 60 ms darauf */
+            int klein = neu && bild_b - bb < 20000 && now - tg < 150000 && now - tk < 60000;
+            if (now - tp >= 16600 && !klein) {
+                if (neu ? now - tw >= 1500 || now - tn >= 16600 : osk_an || now - tw >= 150000 || now - tp >= 90000) { int gross = neu && bild_b - bb >= 20000; tp = now; neu = 0; bb = bild_b; present(gross); }
                 else if (dac_dirty && now - tpal >= 16600) { tpal = now; palette(); }
             }
 #ifdef RUCKEL      /* je geaendertem Bild: Abstand, neue Bloecke, Cacheleerungen, laengste Scheibe */

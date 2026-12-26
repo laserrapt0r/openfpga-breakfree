@@ -11,8 +11,9 @@ you stand inside the maze and bounce the fireballs back yourself.
 The core runs the **unchanged original program** from your SD card on a small PC emulator written for this
 project. **No game data is part of this repository or of its releases** – you need your own copy of the game.
 
-> **Status:** runs on a real Pocket (last tested there with version 0.2.0). All 72 levels were also started and
-> played briefly in a simulator; the most demanding one (Terbium) runs slightly below full speed there.
+> **Status:** runs on a real Pocket; version 0.2.0 was the last one confirmed there. Version 0.3.8 has so far been measured
+> in a simulator only: in all 72 levels, about 24 seconds each, it kept up with the game's clock. Its new screen refresh
+> rate of 54.6 Hz has not been confirmed on a Pocket or Dock yet.
 
 ## Installation
 
@@ -74,7 +75,7 @@ You need Docker, Git, a shell and Python 3. From the repository root:
 ```sh
 tools/setup.sh                      # once: fetches the openfpgaOS SDK, builds the compiler image
 tools/pocket.sh                     # build/breakfree.elf
-python3 -I tools/paket.py           # dist/breakfree-pocket-v0.2.0.zip
+python3 -I tools/paket.py           # dist/breakfree-pocket-v0.3.8.zip
 tools/deploy.sh <SD card> <game folder>   # copies the package and your game files to the card
 ```
 
